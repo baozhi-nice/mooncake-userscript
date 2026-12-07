@@ -67,6 +67,7 @@ const customConfig = {
 };
 const partition = { version: 1, categories: [{ id: 'custom:mine', name: '我的装备', iconKey: 'shield', order: 0 }],
     memberships: [{ itemHrid: '/items/sword', categoryId: 'custom:mine', levelMode: 'exact', enhancementLevel: 12 }],
+    sectionCollapsed: { 'system:current-queue': true },
     sectionOrder: ['custom:mine', 'system:enhance'], hiddenSections: { 'system:enhance-materials': true } };
 const origin = device([
     [configKey, JSON.stringify(customConfig)], [warehousePrefix + '11', JSON.stringify(partition)],
@@ -97,11 +98,13 @@ assert.equal(destination.storage.getItem('authToken'), 'KEEP-LOGIN');
 assert.equal(destination.storage.getItem('Mooncake_marketPersonalTradeHistory_v1:11'), 'KEEP-TRADES');
 assert.equal(destination.storage.getItem('Mooncake_marketHistory_v4'), 'KEEP-CACHE');
 assert.deepEqual(JSON.parse(destination.storage.getItem(warehousePrefix + '11')), JSON.parse(serialized).warehouses['11']);
+assert.equal(JSON.parse(destination.storage.getItem(warehousePrefix + '11')).sectionCollapsed['system:current-queue'], true);
 assert.equal(JSON.parse(JSON.stringify(destination.backup())).config.virtualProfiles[0].name, '自用强化');
 console.log('PASS: two-device round trip; all settings, presets and matching-character partitions restored; unrelated data preserved.');
 
 const blank = device().backup();
 assert.deepEqual(JSON.parse(JSON.stringify(blank.warehouses['11'])).categories, [], 'default current-character partitions are portable too');
+assert.notEqual(blank.warehouses['11'].sectionCollapsed['system:current-queue'], true, 'old or empty settings leave the queue expanded');
 const beforeInvalid = [...destination.storage.values];
 const invalid = [
     'not JSON', '[]', '{}', JSON.stringify({ ...backup, version: 2 }),

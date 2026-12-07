@@ -2786,14 +2786,12 @@
     }
 
     function mooncakeClearEnhancementInventoryWarehousePresentation() {
-        if (mooncakeWarehouseRenderTimer) {
-            clearTimeout(mooncakeWarehouseRenderTimer);
-            mooncakeWarehouseRenderTimer = 0;
-        }
         if (mooncakeWarehouseRenderFrame) {
             cancelAnimationFrame(mooncakeWarehouseRenderFrame);
             mooncakeWarehouseRenderFrame = 0;
         }
+        mooncakeWarehouseLayoutRequested = false;
+        mooncakeWarehouseRestoreInventoryFilter(mooncakeWarehouseObservedRoot);
         mooncakeWarehouseClearStableQueueState();
         mooncakeWarehouseMenuTarget = null;
         mooncakeWarehouseMenuSequence += 1;
@@ -11234,6 +11232,7 @@
         }
         mooncakeWarehouseQueueSnapshotReady = true;
         mooncakeWarehouseScheduleStableQueueExpiry();
+        mooncakeScheduleWarehouseRender('queue-authoritative');
     }
 
     function mooncakeWarehouseReconcileStableQueueActions(actions) {
@@ -11349,6 +11348,7 @@
         });
         mooncakeWarehouseQueueSnapshotReady = true;
         mooncakeWarehouseScheduleStableQueueExpiry();
+        mooncakeScheduleWarehouseRender('queue-result');
     }
 
     function mooncakeWarehouseGetStableQueueActions() {
@@ -12352,7 +12352,6 @@
             mooncakeFinishCharacterDelta(mooncakeIsCompleteCharacterDelta('actions', [obj.endCharacterAction]) &&
                 mooncakeIsCompleteCharacterDelta('skills', obj.endCharacterSkills, true) &&
                 mooncakeIsCompleteCharacterDelta('items', obj.endCharacterItems, true));
-            try { mooncakeScheduleWarehouseRender('action-completed'); } catch (_) {}
             return true;
         }
         if (mooncakeApplyCharacterEndDeltas(obj)) return true;
@@ -12470,6 +12469,7 @@
                             mooncakeProtectionSourceMap = null;
                             mooncakeLifeEssenceRelationIndex = null;
                             buildItemMaps();
+                            try { mooncakeScheduleWarehouseRender('warehouse-item-data'); } catch (_) {}
                             try { mooncakeScheduleMyListingsTargetFilter(0); } catch (_) {}
                             try {
                                 if (mooncakeMyListingsManagementState?.undercut) mooncakeScheduleMyListingsManagement();
@@ -24171,8 +24171,9 @@
 
     let mooncakeWarehouseState = null;
     let mooncakeWarehouseLoadedCharacterId = null;
-    let mooncakeWarehouseRenderTimer = 0;
     let mooncakeWarehouseRenderFrame = 0;
+    let mooncakeWarehouseLayoutRequested = false;
+    let mooncakeWarehouseQueuePlan = null;
     let mooncakeWarehouseInventoryRoot = null;
     let mooncakeWarehouseRootStyleSnapshot = null;
     let mooncakeWarehousePinnedNodes = new Set();
@@ -24204,11 +24205,17 @@
     let mooncakeWarehouseActiveDialogClose = null;
     let mooncakeWarehouseDialogSequence = 0;
     let mooncakeWarehousePanel = null;
+    let mooncakeWarehouseQueueDock = null;
     let mooncakeWarehouseNativeTools = null;
     let mooncakeWarehouseNativeItemRuntime = null;
     const mooncakeWarehouseNativeQueueRoots = new Map();
     const mooncakeWarehouseNativeInventoryOwners = new Map();
     const mooncakeWarehouseNativeTabBindings = new WeakSet();
+    let mooncakeWarehouseNativeTabMeasurement = null;
+    let mooncakeWarehousePendingSection = null;
+    let mooncakeWarehouseRequestedNativeTab = null;
+    const mooncakeWarehouseSavedInventoryFilters = new WeakMap();
+    let mooncakeWarehouseWritingInventoryFilter = false;
     let mooncakeWarehousePanelSignature = '';
     let mooncakeWarehousePinnedLayoutSignature = '';
     let mooncakeWarehouseLayoutSignature = '';
@@ -24528,17 +24535,22 @@
     }
 
     function mooncakeWarehouseGetInventoryStateSignature(items = characterInventoryItems) {
-        const totals = new Map();
+        const state = mooncakeWarehouseEnsureState();
+        const { exact, all } = mooncakeWarehouseGetMembershipIndex();
+        const materials = state.hiddenSections[MOONCAKE_WAREHOUSE_SECTION_MATERIALS] !== true
+            ? mooncakeWarehouseBuildMaterialRelations() : null;
+        if (!exact.size && !all.size && !materials?.size) return '';
+        const keys = new Set();
         for (const item of mooncakeInventoryCharacterItems(items)) {
-            const itemHrid = mooncakeWarehouseNormalizeItemHrid(item?.itemHrid);
-            if (!itemHrid) continue;
+            const itemHrid = item.itemHrid;
             const key = mooncakeWarehouseIdentityKey(itemHrid, item.enhancementLevel);
-            totals.set(key, (totals.get(key) || 0) + Math.max(0, Number(item?.count) || 0));
+            const membership = exact.get(key) || all.get(itemHrid);
+            // Section badges count owned stacks by identity. A stack changing
+            // quantity keeps the same membership and placement.
+            if ((membership && membership.categoryId !== MOONCAKE_WAREHOUSE_SECTION_UNCLASSIFIED) ||
+                materials?.has(key)) keys.add(key);
         }
-        return [...totals.entries()]
-            .sort((left, right) => left[0].localeCompare(right[0]))
-            .map(([key, count]) => `${key}\u0002${count}`)
-            .join('\u0003');
+        return [...keys].sort().join('\u0003');
     }
 
     function mooncakeWarehouseEnsureState() {
@@ -24656,13 +24668,15 @@
     function mooncakeWarehouseSetSectionCollapsed(sectionId, collapsed) {
         const state = mooncakeWarehouseEnsureState();
         if (!MOONCAKE_WAREHOUSE_SYSTEM_SECTIONS.has(sectionId) && !mooncakeWarehouseGetCustomCategory(sectionId)) return false;
-        state.sectionCollapsed[sectionId] = collapsed === true;
-        mooncakeWarehouseSaveState();
-        mooncakeScheduleWarehouseRender('section-collapsed');
+        const next = collapsed === true;
+        if ((state.sectionCollapsed[sectionId] === true) === next) return false;
+        state.sectionCollapsed[sectionId] = next;
+        mooncakeWarehouseSaveState(false);
+        mooncakeScheduleWarehouseRender(sectionId === MOONCAKE_WAREHOUSE_SECTION_QUEUE ? 'queue-collapsed' : 'section-collapsed');
         return true;
     }
 
-    function mooncakeWarehouseSetActiveSection(sectionId) {
+    function mooncakeWarehouseSetActiveSection(sectionId, schedule = true) {
         const state = mooncakeWarehouseEnsureState();
         if (sectionId === MOONCAKE_WAREHOUSE_SECTION_QUEUE) sectionId = null;
         if (sectionId == null) {
@@ -24670,14 +24684,14 @@
             state.activeSectionId = null;
             mooncakeWarehouseSaveState(false);
             mooncakeWarehouseRestorePresentation({ keepExternal: true });
-            mooncakeScheduleWarehouseRender('section-selected');
+            if (schedule) mooncakeScheduleWarehouseRender('section-selected');
             return true;
         }
         if (!MOONCAKE_WAREHOUSE_SYSTEM_SECTIONS.has(sectionId) && !mooncakeWarehouseGetCustomCategory(sectionId)) return false;
         if (state.hiddenSections[sectionId] === true || state.activeSectionId === sectionId) return false;
         state.activeSectionId = sectionId;
         mooncakeWarehouseSaveState(false);
-        mooncakeScheduleWarehouseRender('section-selected');
+        if (schedule) mooncakeScheduleWarehouseRender('section-selected');
         return true;
     }
 
@@ -24846,12 +24860,12 @@
         return relations;
     }
 
-    function mooncakeWarehouseBuildQueueRecords() {
+    function mooncakeWarehouseBuildQueueRecords(actions = mooncakeWarehouseGetStableQueueActions()) {
         const equipment = [];
         const protection = [];
         const materials = [];
         let enhanceActionCount = 0;
-        mooncakeWarehouseGetStableQueueActions().forEach((action, actionIndex) => {
+        actions.forEach((action, actionIndex) => {
             if (!mooncakeIsWarehouseEnhanceAction(action)) return;
             const primary = parseMooncakeEnhanceItemHash(action.primaryItemHash || '');
             if (!primary?.hrid) return;
@@ -24900,6 +24914,20 @@
         return { equipment, protection, materials, actionCount: enhanceActionCount };
     }
 
+    function mooncakeWarehouseGetQueuePlan() {
+        const actions = mooncakeWarehouseGetStableQueueActions();
+        const now = Date.now();
+        const signature = JSON.stringify(actions.map(action => [
+            mooncakeGetCharacterActionKey(action), action.primaryItemHash, action.secondaryItemHash,
+            Number(action._mooncakeWarehouseLevelReconcileUntil || 0) > now
+        ]));
+        if (mooncakeWarehouseQueuePlan?.signature !== signature || mooncakeWarehouseQueuePlan.itemDetailMap !== itemDetailMap) {
+            const queue = mooncakeWarehouseBuildQueueRecords(actions);
+            mooncakeWarehouseQueuePlan = { signature, itemDetailMap, queue };
+        }
+        return mooncakeWarehouseQueuePlan.queue;
+    }
+
     function mooncakeWarehouseCompareSort(left, right) {
         const a = Array.isArray(left) ? left : [];
         const b = Array.isArray(right) ? right : [];
@@ -24920,7 +24948,7 @@
         return 0;
     }
 
-    function mooncakeWarehouseBuildProjection(inventoryNodes) {
+    function mooncakeWarehouseBuildProjection(inventoryNodes, queue = mooncakeWarehouseBuildQueueRecords()) {
         const inventoryByKey = new Map();
         const inventoryByHrid = new Map();
         const inventoryStateLevelsByHrid = new Map();
@@ -24970,7 +24998,6 @@
             }
         };
 
-        const queue = mooncakeWarehouseBuildQueueRecords();
         // The standalone queue owns separate native Item components. It must
         // never claim/hide their inventory counterparts: when an enhancement
         // result replaces a card, inventory decorators can put that hidden
@@ -25423,10 +25450,10 @@
         mooncakeWarehousePendingVisibleRender = false;
         mooncakeWarehouseMenuTarget = null;
         mooncakeWarehouseMenuSequence += 1;
-        if (mooncakeWarehouseRenderTimer) clearTimeout(mooncakeWarehouseRenderTimer);
         if (mooncakeWarehouseRenderFrame) cancelAnimationFrame(mooncakeWarehouseRenderFrame);
-        mooncakeWarehouseRenderTimer = 0;
         mooncakeWarehouseRenderFrame = 0;
+        mooncakeWarehouseLayoutRequested = false;
+        mooncakeWarehouseRestoreInventoryFilter(mooncakeWarehouseObservedRoot);
         document.querySelectorAll(`[${MOONCAKE_WAREHOUSE_MENU_ATTR}]`).forEach(element => element.remove());
         mooncakeWarehouseRestorePresentation();
         mooncakeWarehouseStopObservingInventoryRoot();
@@ -25434,6 +25461,7 @@
     }
 
     function mooncakeWarehouseStopObservingInventoryRoot() {
+        mooncakeWarehouseCancelSectionSelection();
         if (mooncakeWarehouseResizeObserver) mooncakeWarehouseResizeObserver.disconnect();
         if (mooncakeWarehouseVisibilityObserver) mooncakeWarehouseVisibilityObserver.disconnect();
         if (mooncakeWarehouseRootMutationObserver) mooncakeWarehouseRootMutationObserver.disconnect();
@@ -25603,13 +25631,16 @@
         return !selected || selected === tabs[0];
     }
 
-    function mooncakeWarehouseHasNativeInventoryFilter(root) {
+    function mooncakeWarehouseGetNativeInventoryFilter(root) {
         const inventory = root?.closest?.('[class*="Inventory_inventory"]');
-        const input = inventory?.querySelector?.('[class*="Inventory_itemFilter"] input');
-        return String(input?.value || '').trim().length > 0;
+        return inventory?.querySelector?.('[class*="Inventory_itemFilter"] input') || null;
     }
 
-    function mooncakeWarehouseGetLayoutRoot(root) {
+    function mooncakeWarehouseHasNativeInventoryFilter(root) {
+        return !!mooncakeWarehouseGetNativeInventoryFilter(root)?.value?.trim();
+    }
+
+    function mooncakeWarehouseGetLayoutRoot(root, firstPanelOnly = false) {
         if (!root?.querySelector) return root;
         const component = mooncakeWarehouseGetNativeTabsComponent(root);
         if (!component) return root;
@@ -25617,8 +25648,10 @@
         if (!container) return null;
         // A mounted tab strip can briefly have no visible content panel. Do
         // not project cards into Inventory_items, above the independent queue.
-        return [...container.children].find(panel => panel.matches('[class*="TabPanel_tabPanel"]') &&
-            !panel.hidden && !panel.matches('[class*="TabPanel_hidden"]') && mooncakeIsVisibleElement(panel)) || null;
+        const panels = [...container.children].filter(panel => panel.matches('[class*="TabPanel_tabPanel"]'));
+        const candidates = firstPanelOnly ? panels.slice(0, 1) : panels;
+        return candidates.find(panel => !panel.hidden && !panel.matches('[class*="TabPanel_hidden"]') &&
+            mooncakeIsVisibleElement(panel)) || null;
     }
 
     function mooncakeWarehouseGetActiveRootForMutations() {
@@ -25837,6 +25870,14 @@
                 border-left: 2px solid #d69a57; border-bottom: 1px solid rgba(92,119,166,.38);
                 background: rgba(37,50,78,.52); color: #dce4ff; overflow: hidden;
             }
+            [${MOONCAKE_WAREHOUSE_QUEUE_DOCK_ATTR}] .mooncake-warehouse-queue-toggle {
+                flex: 1; min-width: 0; min-height: 28px; display: flex; align-items: center; gap: 7px;
+                padding: 0; color: inherit; font: inherit; text-align: left; background: none; border: 0; cursor: pointer;
+            }
+            [${MOONCAKE_WAREHOUSE_QUEUE_DOCK_ATTR}] .mooncake-warehouse-queue-toggle:focus-visible {
+                outline: 2px solid #7aabff; outline-offset: -2px;
+            }
+            [${MOONCAKE_WAREHOUSE_QUEUE_DOCK_ATTR}] .mooncake-warehouse-queue-chevron { color: #afc0e8; font-size: 10px; }
             [${MOONCAKE_WAREHOUSE_QUEUE_DOCK_ATTR}] .mooncake-warehouse-queue-preview-title { flex: 0 0 auto; font-weight: 700; }
             [${MOONCAKE_WAREHOUSE_QUEUE_DOCK_ATTR}] .mooncake-warehouse-queue-preview-count {
                 flex: 0 0 auto; min-width: 17px; padding: 0 4px; border: 1px solid rgba(129,157,211,.62); border-radius: 3px;
@@ -25849,6 +25890,7 @@
                 display: grid; flex: 0 0 auto; grid-template-columns: repeat(auto-fill, var(--item-size-normal, 52px));
                 align-items: start; justify-content: center; min-height: 0; gap: var(--spacing-xs, 4px); padding-top: 4px;
             }
+            [${MOONCAKE_WAREHOUSE_QUEUE_DOCK_ATTR}] .mooncake-warehouse-queue-preview-grid[hidden] { display: none; }
             [${MOONCAKE_WAREHOUSE_QUEUE_DOCK_ATTR}] .mooncake-warehouse-empty { position: static; grid-column: 1 / -1; }
             [${MOONCAKE_WAREHOUSE_QUEUE_PREVIEW_ITEM_ATTR}] {
                 position: relative; min-width: 0; margin: 0;
@@ -26026,22 +26068,44 @@
         inventory.setAttribute(MOONCAKE_WAREHOUSE_SCROLL_ROOT_ATTR, '1');
     }
 
-    function mooncakeWarehouseGetQueuePreviewRecords(queueSection, inventory = characterInventoryItems, resultInventory = inventory) {
+    function mooncakeWarehouseQueueInventoryPrefix(items, characterId) {
+        if (!(items instanceof Map) || characterId == null) return null;
+        const prefix = `${characterId}::/item_locations/`;
+        const sample = items.keys().next().value;
+        return !items.size || (typeof sample === 'string' && sample.startsWith(prefix)) ? `${prefix}inventory::` : null;
+    }
+
+    function mooncakeWarehouseGetQueuePreviewRecords(queueSection, inventory = characterInventoryItems, resultInventory = inventory, characterId = null) {
         const queue = queueSection?.sourceQueue;
         if (!queue) return [];
-        const items = mooncakeInventoryCharacterItems(inventory);
-        const byKey = new Map(items.map(item => [
-            mooncakeWarehouseIdentityKey(item.itemHrid, item.enhancementLevel), item
-        ]));
+        const candidates = [...queue.equipment, ...queue.protection, ...queue.materials];
+        const reconcileHrids = new Set(queue.equipment.filter(record => record.allowLevelReconcile).map(record => record.itemHrid));
+        const prefix = mooncakeWarehouseQueueInventoryPrefix(inventory, characterId);
+        const byKey = new Map();
+        if (prefix && !reconcileHrids.size) {
+            for (const record of candidates) {
+                const item = inventory.get(`${prefix}${record.itemHrid}::${record.enhancementLevel}`);
+                if (Number(item?.count) > 0 && item.itemLocationHrid === '/item_locations/inventory') {
+                    byKey.set(mooncakeWarehouseIdentityKey(item.itemHrid, item.enhancementLevel), item);
+                }
+            }
+        } else {
+            const hrids = new Set(candidates.map(record => record.itemHrid));
+            for (const item of mooncakeInventoryCharacterItems(inventory)) {
+                if (hrids.has(item.itemHrid)) byKey.set(mooncakeWarehouseIdentityKey(item.itemHrid, item.enhancementLevel), item);
+            }
+        }
         // The result packet updates the action and our inventory snapshot before
         // React necessarily updates Inventory.props. Use the confirmed result
         // during that handoff instead of briefly painting a zero-count card.
-        const resultByKey = new Map(queue.equipment.some(record => record.allowLevelReconcile)
-            ? mooncakeInventoryCharacterItems(resultInventory).map(item => [
-                mooncakeWarehouseIdentityKey(item.itemHrid, item.enhancementLevel), item
-            ]) : []);
+        const resultByKey = new Map();
+        if (reconcileHrids.size) {
+            for (const item of mooncakeInventoryCharacterItems(resultInventory)) {
+                if (reconcileHrids.has(item.itemHrid)) resultByKey.set(mooncakeWarehouseIdentityKey(item.itemHrid, item.enhancementLevel), item);
+            }
+        }
         const records = new Map();
-        for (const record of [...queue.equipment, ...queue.protection, ...queue.materials]) {
+        for (const record of candidates) {
             let key = mooncakeWarehouseIdentityKey(record.itemHrid, record.enhancementLevel);
             let item = byKey.get(key);
             if (record.group === 'equipment' && record.allowLevelReconcile && record.itemHash) {
@@ -26054,7 +26118,7 @@
                 }
             }
             if (!item && record.allowLevelReconcile) {
-                const matches = items.filter(candidate => candidate.itemHrid === record.itemHrid);
+                const matches = [...byKey.values()].filter(candidate => candidate.itemHrid === record.itemHrid);
                 if (matches.length === 1) {
                     item = matches[0];
                     key = mooncakeWarehouseIdentityKey(item.itemHrid, item.enhancementLevel);
@@ -26122,11 +26186,79 @@
         return mooncakeWarehouseNativeItemRuntime;
     }
 
+    function mooncakeWarehouseNativeQueueHandlerKeys(props) {
+        return Object.keys(props).filter(key => key.endsWith('Handler') || key === 't').sort();
+    }
+
+    function mooncakeWarehouseNativeQueueStockChanged(previous, next, records) {
+        const before = previous.characterItemMap;
+        const after = next.characterItemMap;
+        if (before === after) return false;
+        const prefix = mooncakeWarehouseQueueInventoryPrefix(after, next.character?.id);
+        if (!prefix || prefix !== mooncakeWarehouseQueueInventoryPrefix(before, previous.character?.id)) return true;
+        for (const record of records) {
+            const detail = itemDetailMap?.[record.itemHrid];
+            if (!detail || record.allowLevelReconcile) return true;
+            const hash = `${prefix}${record.itemHrid}::${record.enhancementLevel}`;
+            if (before.get(hash) !== after.get(hash)) return true;
+            if (detail.openKeyItemHrid) {
+                const keyHash = `${prefix}${detail.openKeyItemHrid}::0`;
+                if (before.get(keyHash)?.count !== after.get(keyHash)?.count) return true;
+            }
+        }
+        return false;
+    }
+
+    function mooncakeWarehouseNativeQueueItemInputs(owner, record) {
+        const { item, available } = record;
+        const { characterSkillMap, characterAbilityMap, characterItemMarkDict } = owner.props;
+        const detail = itemDetailMap?.[item.itemHrid];
+        const inputs = [
+            available, item.id, item.hash, item.itemHrid, item.enhancementLevel, item.count, item.itemLocationHrid,
+            JSON.stringify(characterItemMarkDict?.[item.itemHrid])
+        ];
+        if (detail) {
+            // Inventory.renderItem checks the required skill levels and whether
+            // the book's ability is learned. Gaining XP alone changes neither.
+            const requirements = [
+                ...(detail.equipmentDetail?.levelRequirements || []),
+                ...(detail.abilityBookDetail?.levelRequirements || [])
+            ];
+            for (const requirement of requirements) {
+                inputs.push(mooncakeGetMapEntry(characterSkillMap, requirement.skillHrid)?.level);
+            }
+            inputs.push(!!mooncakeGetMapEntry(characterAbilityMap, detail.abilityBookDetail?.abilityHrid));
+            if (detail.openKeyItemHrid) inputs.push(owner.getOpenLootKeyCount?.(detail));
+        } else {
+            inputs.push(characterSkillMap, characterAbilityMap, owner.props.characterItemMap);
+        }
+        return inputs;
+    }
+
+    function mooncakeWarehouseSameQueueInputs(left, right) {
+        return !!left && left.length === right.length && left.every((value, index) => Object.is(value, right[index]));
+    }
+
     function mooncakeWarehouseRenderNativeQueueItems(grid, owner, records) {
         const runtime = mooncakeWarehouseGetNativeItemRuntime();
         if (!owner || !runtime) return false;
         const { react, renderer } = runtime;
+        const previous = mooncakeWarehouseNativeQueueRoots.get(grid);
+        if (previous && previous.owner !== owner) mooncakeWarehouseDisposeQueueDock(grid.parentElement, false);
+        const props = owner.props;
+        const context = [
+            owner.renderItem, owner.openItemMarkMenu, itemDetailMap, props.isInCombat, props.i18n?.language,
+            ...mooncakeWarehouseNativeQueueHandlerKeys(props).flatMap(key => [key, props[key]])
+        ];
+        const reuse = previous?.owner === owner && mooncakeWarehouseSameQueueInputs(previous.context, context);
+        const cards = new Map();
         const children = records.map(record => {
+            const inputs = mooncakeWarehouseNativeQueueItemInputs(owner, record);
+            const cached = reuse ? previous.cards.get(record.previewKey) : null;
+            if (cached && mooncakeWarehouseSameQueueInputs(cached.inputs, inputs)) {
+                cards.set(record.previewKey, cached);
+                return cached.element;
+            }
             // Inventory.renderItem supplies the game's current handlers,
             // equipment requirements, combat restrictions and favorite/lock
             // marks, including its original left- and right-click behavior.
@@ -26139,32 +26271,37 @@
                     itemLinkHandler: null
                 });
             }
-            return react.createElement('div', {
+            const element = react.createElement('div', {
                 key: record.previewKey,
                 [MOONCAKE_WAREHOUSE_QUEUE_PREVIEW_ITEM_ATTR]: '1'
             }, item);
+            cards.set(record.previewKey, { element, inputs });
+            return element;
         });
+        if (!reuse || !mooncakeWarehouseSameQueueInputs(previous.children, children)) renderer.render(children, grid);
+        mooncakeWarehouseNativeQueueRoots.set(grid, { renderer, owner, records, context, cards, children });
         if (!mooncakeWarehouseNativeInventoryOwners.has(owner)) {
             const original = owner.componentDidUpdate;
             const descriptor = Object.getOwnPropertyDescriptor(owner, 'componentDidUpdate');
             const hook = function(previousProps, ...args) {
                 original?.call(this, previousProps, ...args);
-                // These can change without changing any visible inventory
-                // cards, especially while a category is collapsed/filtered.
-                if (['characterItemMap', 'characterItemMarkDict', 'characterSkillMap',
-                    'characterAbilityMap', 'isInCombat'].some(key => previousProps?.[key] !== this.props[key])) {
+                const current = mooncakeWarehouseNativeQueueRoots.get(grid);
+                if (!current || !grid.isConnected) return;
+                const next = this.props;
+                const changed = ['characterItemMarkDict', 'characterSkillMap', 'characterAbilityMap', 'isInCombat', 'i18n',
+                    ...mooncakeWarehouseNativeQueueHandlerKeys(previousProps), ...mooncakeWarehouseNativeQueueHandlerKeys(next)]
+                    .some(key => previousProps[key] !== next[key]);
+                if (changed || mooncakeWarehouseNativeQueueStockChanged(previousProps, next, current.records)) {
                     mooncakeScheduleWarehouseRender('native-inventory-props');
                 }
             };
             owner.componentDidUpdate = hook;
             mooncakeWarehouseNativeInventoryOwners.set(owner, { hook, descriptor });
         }
-        mooncakeWarehouseNativeQueueRoots.set(grid, { renderer, owner });
-        renderer.render(children, grid);
         return true;
     }
 
-    function mooncakeWarehouseDisposeQueueDock(dock) {
+    function mooncakeWarehouseDisposeQueueDock(dock, remove = true) {
         for (const [grid, { renderer }] of mooncakeWarehouseNativeQueueRoots) {
             if (dock?.contains(grid) || !grid.isConnected) {
                 renderer.unmountComponentAtNode(grid);
@@ -26179,18 +26316,29 @@
             }
             mooncakeWarehouseNativeInventoryOwners.delete(owner);
         }
-        dock?.remove();
+        if (remove) dock?.remove();
     }
 
-    function mooncakeWarehouseCreateQueuePreviewHeader(queueSection) {
+    function mooncakeWarehouseCreateQueuePreviewHeader() {
         const header = document.createElement('div');
         header.className = 'mooncake-warehouse-queue-preview-header';
+        const toggle = document.createElement('button');
+        toggle.type = 'button';
+        toggle.className = 'mooncake-warehouse-queue-toggle';
+        toggle.setAttribute('aria-controls', 'mooncake-warehouse-current-queue-items');
+        const chevron = document.createElement('span');
+        chevron.className = 'mooncake-warehouse-queue-chevron';
+        chevron.setAttribute('aria-hidden', 'true');
         const title = document.createElement('span');
         title.className = 'mooncake-warehouse-queue-preview-title';
-        title.textContent = queueSection.title;
         const count = document.createElement('span');
         count.className = 'mooncake-warehouse-queue-preview-count';
-        count.textContent = String(queueSection.actionCount);
+        toggle.append(chevron, title, count);
+        toggle.addEventListener('click', () => {
+            const sectionId = MOONCAKE_WAREHOUSE_SECTION_QUEUE;
+            const collapsed = mooncakeWarehouseEnsureState().sectionCollapsed[sectionId] === true;
+            mooncakeWarehouseSetSectionCollapsed(sectionId, !collapsed);
+        });
         const settings = document.createElement('button');
         settings.type = 'button';
         settings.className = 'mooncake-warehouse-button mooncake-warehouse-icon-button mooncake-warehouse-queue-settings';
@@ -26202,27 +26350,29 @@
             event.stopPropagation();
             mooncakeWarehouseOpenManager({ trigger: settings });
         });
-        header.append(title, count, settings);
+        header.append(toggle, settings);
         return header;
     }
 
     function mooncakeWarehouseSyncQueueDock(root, model) {
-        mooncakeWarehouseClearLegacyQueueLayout();
-        mooncakeWarehouseDisposeQueueDock(null);
         const component = mooncakeWarehouseGetNativeTabsComponent(root);
         const queueSection = model?.queueSection;
         if (!component || !queueSection?.actionCount) {
-            mooncakeWarehouseRemoveQueueDock();
+            if (mooncakeWarehouseQueueDock) mooncakeWarehouseRemoveQueueDock();
             return;
         }
 
         let dock = component.previousElementSibling?.matches?.(`[${MOONCAKE_WAREHOUSE_QUEUE_DOCK_ATTR}]`)
             ? component.previousElementSibling
             : null;
-        for (const staleDock of document.querySelectorAll(`[${MOONCAKE_WAREHOUSE_QUEUE_DOCK_ATTR}]`)) {
-            if (staleDock !== dock) {
-                staleDock.parentElement?.removeAttribute(MOONCAKE_WAREHOUSE_QUEUE_HOST_ATTR);
-                mooncakeWarehouseDisposeQueueDock(staleDock);
+        if (!dock || dock !== mooncakeWarehouseQueueDock) {
+            mooncakeWarehouseClearLegacyQueueLayout();
+            mooncakeWarehouseDisposeQueueDock(null);
+            for (const staleDock of document.querySelectorAll(`[${MOONCAKE_WAREHOUSE_QUEUE_DOCK_ATTR}]`)) {
+                if (staleDock !== dock) {
+                    staleDock.parentElement?.removeAttribute(MOONCAKE_WAREHOUSE_QUEUE_HOST_ATTR);
+                    mooncakeWarehouseDisposeQueueDock(staleDock);
+                }
             }
         }
         if (!dock) {
@@ -26231,24 +26381,43 @@
             dock.setAttribute('aria-label', mooncakeWarehouseText('queue'));
             component.before(dock);
         }
-        component.parentElement?.setAttribute(MOONCAKE_WAREHOUSE_QUEUE_HOST_ATTR, '1');
+        mooncakeWarehouseQueueDock = dock;
+        const host = component.parentElement;
+        if (host?.getAttribute(MOONCAKE_WAREHOUSE_QUEUE_HOST_ATTR) !== '1') {
+            host?.setAttribute(MOONCAKE_WAREHOUSE_QUEUE_HOST_ATTR, '1');
+        }
 
-        const owner = mooncakeWarehouseGetNativeInventoryOwner(root);
-        const records = mooncakeWarehouseGetQueuePreviewRecords(queueSection,
-            owner?.props.characterItemMap ?? characterInventoryItems, characterInventoryItems);
-        const headerModel = { ...queueSection, records };
-        const headerSignature = JSON.stringify([queueSection.actionCount, queueSection.title]);
+        const collapsed = mooncakeWarehouseEnsureState().sectionCollapsed[MOONCAKE_WAREHOUSE_SECTION_QUEUE] === true;
+        let header = dock.querySelector(':scope > .mooncake-warehouse-queue-preview-header');
+        if (!header) {
+            header = mooncakeWarehouseCreateQueuePreviewHeader();
+            dock.prepend(header);
+        }
+        const toggle = header.firstElementChild;
+        const [chevron, title, count] = toggle.children;
+        if (title.textContent !== queueSection.title) title.textContent = queueSection.title;
+        if (count.textContent !== String(queueSection.actionCount)) count.textContent = String(queueSection.actionCount);
+        const expanded = String(!collapsed);
+        if (toggle.getAttribute('aria-expanded') !== expanded) {
+            toggle.setAttribute('aria-expanded', expanded);
+            chevron.textContent = collapsed ? '\u25b6' : '\u25bc';
+        }
         let grid = dock.querySelector(':scope > .mooncake-warehouse-queue-preview-grid');
         if (!grid) {
             grid = document.createElement('div');
             grid.className = 'mooncake-warehouse-queue-preview-grid';
+            grid.id = 'mooncake-warehouse-current-queue-items';
             dock.appendChild(grid);
         }
-        if (dock.dataset.mooncakeWarehouseSignature !== headerSignature) {
-            dock.querySelector(':scope > .mooncake-warehouse-queue-preview-header')?.remove();
-            dock.prepend(mooncakeWarehouseCreateQueuePreviewHeader(headerModel));
-            dock.dataset.mooncakeWarehouseSignature = headerSignature;
+        if (grid.hidden !== collapsed) grid.hidden = collapsed;
+        if (collapsed) {
+            if (mooncakeWarehouseNativeQueueRoots.has(grid)) mooncakeWarehouseDisposeQueueDock(dock, false);
+            if (grid.firstChild) grid.replaceChildren();
+            return;
         }
+        const owner = mooncakeWarehouseGetNativeInventoryOwner(root);
+        const records = mooncakeWarehouseGetQueuePreviewRecords(queueSection,
+            owner?.props.characterItemMap ?? characterInventoryItems, characterInventoryItems, owner?.props.character?.id);
         // The grid's React root is retained across inventory filters, quantity
         // updates and enhancement results; only the native Item props change.
         if (!mooncakeWarehouseRenderNativeQueueItems(grid, owner, records) && !grid.childElementCount) {
@@ -26260,20 +26429,36 @@
     }
 
     function mooncakeWarehouseMeasureNativeTab(tools, tabList) {
-        const nativeTab = [...tabList.querySelectorAll(':scope > [role="tab"]')]
-            .find(tab => tab.parentElement === tabList) || null;
-        const rect = nativeTab?.getBoundingClientRect?.();
-        if (!rect || !(rect.width > 0) || !(rect.height > 0)) return;
-        tools.style.setProperty('--mooncake-warehouse-native-tab-width', `${Math.round(rect.width * 10) / 10}px`);
-        tools.style.setProperty('--mooncake-warehouse-native-tab-height', `${Math.round(rect.height * 10) / 10}px`);
-        const icon = nativeTab.querySelector?.('[class*="Inventory_tabIconImage"], img, svg') || null;
-        const iconRect = icon?.getBoundingClientRect?.();
-        if (iconRect && iconRect.width > 0 && iconRect.height > 0) {
-            tools.style.setProperty('--mooncake-warehouse-native-icon-size', `${Math.round(Math.min(iconRect.width, iconRect.height) * 10) / 10}px`);
-        }
+        const tab = tabList.querySelector(':scope > [role="tab"]');
+        const icon = tab?.querySelector('[class*="Inventory_tabIconImage"], img, svg');
+        if (mooncakeWarehouseNativeTabMeasurement?.observer &&
+            mooncakeWarehouseNativeTabMeasurement.tab === tab && mooncakeWarehouseNativeTabMeasurement.icon === icon) return;
+        mooncakeWarehouseNativeTabMeasurement?.observer?.disconnect();
+        const measure = () => {
+            if (!tools.isConnected || !tab?.isConnected) return;
+            const { width, height } = tab.getBoundingClientRect();
+            if (!(width > 0 && height > 0)) return;
+            const iconRect = icon?.getBoundingClientRect();
+            const sizes = {
+                'tab-width': width, 'tab-height': height,
+                'icon-size': iconRect && Math.min(iconRect.width, iconRect.height)
+            };
+            for (const [name, size] of Object.entries(sizes)) {
+                if (!(size > 0)) continue;
+                const property = `--mooncake-warehouse-native-${name}`;
+                const value = `${Math.round(size * 10) / 10}px`;
+                if (tools.style.getPropertyValue(property) !== value) tools.style.setProperty(property, value);
+            }
+        };
+        const observer = tab && typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null;
+        mooncakeWarehouseNativeTabMeasurement = { tab, icon, observer };
+        observer?.observe(tab);
+        if (icon) observer?.observe(icon);
+        measure();
     }
 
     function mooncakeWarehouseRemoveQueueDock() {
+        mooncakeWarehouseQueueDock = null;
         for (const dock of document.querySelectorAll(`[${MOONCAKE_WAREHOUSE_QUEUE_DOCK_ATTR}]`)) mooncakeWarehouseDisposeQueueDock(dock);
         mooncakeWarehouseDisposeQueueDock(null);
         document.querySelectorAll(`[${MOONCAKE_WAREHOUSE_QUEUE_HOST_ATTR}]`).forEach(host => {
@@ -26286,6 +26471,8 @@
     }
 
     function mooncakeWarehouseRemoveNativeSectionTools() {
+        mooncakeWarehouseNativeTabMeasurement?.observer?.disconnect();
+        mooncakeWarehouseNativeTabMeasurement = null;
         for (const tools of document.querySelectorAll(`[${MOONCAKE_WAREHOUSE_NATIVE_TOOLS_ATTR}]`)) tools.remove();
         document.querySelectorAll(`[${MOONCAKE_WAREHOUSE_NATIVE_TABS_ATTR}]`).forEach(tabs => {
             tabs.removeAttribute(MOONCAKE_WAREHOUSE_NATIVE_TABS_ATTR);
@@ -26294,23 +26481,100 @@
     }
 
     function mooncakeWarehouseActivateSectionFromNativeTools(root, sectionId) {
-        const tabs = mooncakeWarehouseGetNativeTabsContainer(root);
-        const nativeTabs = tabs ? [...tabs.querySelectorAll('[role="tab"]')] : [];
-        const firstTab = nativeTabs[0] || null;
-        const nativeAllSelected = !firstTab || firstTab.getAttribute('aria-selected') === 'true' || firstTab.classList.contains('Mui-selected');
-        if (!nativeAllSelected) firstTab.click();
-        mooncakeWarehouseSetActiveSection(sectionId);
+        if (!root?.isConnected) return;
+        const previous = mooncakeWarehousePendingSection;
+        mooncakeWarehouseCancelSectionSelection();
+        const request = {
+            root, sectionId,
+            tab: previous?.root === root ? previous.tab : null,
+            filter: previous?.root === root ? previous.filter : null,
+            timer: 0
+        };
+        mooncakeWarehousePendingSection = request;
+        request.timer = setTimeout(() => {
+            if (mooncakeWarehousePendingSection !== request) return;
+            mooncakeWarehouseCancelSectionSelection();
+            mooncakeWarehouseRestoreInventoryFilter(root);
+            mooncakeScheduleWarehouseRender('section-selected');
+        }, 1500);
+        mooncakeScheduleWarehouseRender('section-selected');
+    }
+
+    function mooncakeWarehouseCancelSectionSelection() {
+        if (!mooncakeWarehousePendingSection) return;
+        clearTimeout(mooncakeWarehousePendingSection.timer);
+        mooncakeWarehousePendingSection = null;
+    }
+
+    function mooncakeWarehouseWriteInventoryFilter(input, value) {
+        if (!input || input.value === value) return;
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+        if (!setter) return;
+        // Bypass the controlled input's value tracker so the game's change
+        // handler updates both the displayed search text and the actual filter.
+        mooncakeWarehouseWritingInventoryFilter = true;
+        try {
+            setter.call(input, value);
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+        } finally {
+            mooncakeWarehouseWritingInventoryFilter = false;
+        }
+    }
+
+    function mooncakeWarehouseRestoreInventoryFilter(root) {
+        const value = mooncakeWarehouseSavedInventoryFilters.get(root);
+        if (value == null) return;
+        mooncakeWarehouseSavedInventoryFilters.delete(root);
+        const input = mooncakeWarehouseGetNativeInventoryFilter(root);
+        if (input?.isConnected && !input.value) {
+            mooncakeWarehouseWriteInventoryFilter(input, value);
+            mooncakeScheduleWarehouseRender('native-inventory-filter');
+        }
+    }
+
+    function mooncakeWarehouseAdvanceSectionSelection(root, layoutRoot) {
+        const request = mooncakeWarehousePendingSection;
+        if (request?.root !== root) return;
+        if (layoutRoot) {
+            mooncakeWarehouseCancelSectionSelection();
+            if (!mooncakeWarehouseSetActiveSection(request.sectionId, false) &&
+                mooncakeWarehouseEnsureState().activeSectionId !== request.sectionId) {
+                mooncakeWarehouseRestoreInventoryFilter(root);
+            }
+            return;
+        }
+        const firstTab = mooncakeWarehouseGetNativeTabsFlexContainer(root)?.querySelector(':scope > [role="tab"]');
+        if (firstTab && firstTab !== request.tab && !mooncakeWarehouseIsNativeAllItemsTab(root)) {
+            request.tab = firstTab;
+            mooncakeWarehouseRequestedNativeTab = firstTab;
+            try { firstTab.click(); } finally { mooncakeWarehouseRequestedNativeTab = null; }
+            mooncakeScheduleWarehouseRender('section-selected');
+        }
+        const input = mooncakeWarehouseGetNativeInventoryFilter(root);
+        if (input?.value.trim() && input !== request.filter) {
+            request.filter = input;
+            if (!mooncakeWarehouseSavedInventoryFilters.has(root)) {
+                mooncakeWarehouseSavedInventoryFilters.set(root, input.value);
+            }
+            mooncakeWarehouseWriteInventoryFilter(input, '');
+            mooncakeScheduleWarehouseRender('section-selected');
+        }
     }
 
     function mooncakeWarehouseBindNativeTabSelection(root) {
         const tabs = mooncakeWarehouseGetNativeTabsContainer(root);
         if (!tabs || mooncakeWarehouseNativeTabBindings.has(tabs)) return;
         mooncakeWarehouseNativeTabBindings.add(tabs);
-        tabs.addEventListener('click', event => {
+        const selectNativeTab = event => {
             const tab = event.target instanceof Element ? event.target.closest?.('[role="tab"]') : null;
-            if (!tab || !tabs.contains(tab)) return;
+            if (!tab || tab === mooncakeWarehouseRequestedNativeTab ||
+                tab.closest('[class*="TabsComponent_tabsContainer"]') !== tabs) return;
+            mooncakeWarehouseCancelSectionSelection();
             mooncakeWarehouseSetActiveSection(null);
-        }, true);
+            mooncakeWarehouseRestoreInventoryFilter(root);
+        };
+        tabs.addEventListener('click', selectNativeTab, true);
+        tabs.addEventListener('focusin', selectNativeTab, true);
         tabs.addEventListener('keydown', event => {
             if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
             const tabList = mooncakeWarehouseGetNativeTabsFlexContainer(root);
@@ -26348,6 +26612,12 @@
             tools.setAttribute(MOONCAKE_WAREHOUSE_NATIVE_TOOLS_ATTR, '1');
             tools.setAttribute('role', 'toolbar');
             tools.setAttribute('aria-label', mooncakeWarehouseText('categories'));
+            tools.addEventListener('click', event => {
+                const button = event.target.closest?.('button[data-mooncake-warehouse-section-id]');
+                if (button?.parentElement !== tools) return;
+                event.stopPropagation();
+                mooncakeWarehouseActivateSectionFromNativeTools(root, button.dataset.mooncakeWarehouseSectionId);
+            });
             mooncakeWarehouseNativeTools = tools;
             const nativeTabs = [...tabList.querySelectorAll(':scope > [role="tab"]')]
                 .filter(tab => tab.parentElement === tabList);
@@ -26358,38 +26628,48 @@
         mooncakeWarehouseMeasureNativeTab(tools, tabList);
         // Queue is a standalone preview above the game inventory rather than a
         // selectable icon in this native tab row.
-        const navigationSections = model.sections;
-        const signature = JSON.stringify(navigationSections.map(section => [
-            section.id, section.title, section.icon, section.ordinal || 0, section.count, section.id === model.activeSectionId
-        ]));
-        if (tools.dataset.mooncakeWarehouseSignature === signature) return;
-        tools.dataset.mooncakeWarehouseSignature = signature;
-        const fragment = document.createDocumentFragment();
-        for (const section of navigationSections) {
-            const button = document.createElement('button');
-            button.type = 'button';
-            button.className = `mooncake-warehouse-native-button${section.id === model.activeSectionId ? ' is-active' : ''}`;
-            button.title = `${section.title} (${section.count})`;
-            button.setAttribute('aria-label', button.title);
-            button.setAttribute('aria-pressed', String(section.id === model.activeSectionId));
-            const icon = document.createElement('span');
-            icon.className = 'mooncake-warehouse-native-icon';
-            icon.textContent = section.icon;
-            button.appendChild(icon);
-            if (section.ordinal > 0) {
-                const ordinal = document.createElement('span');
-                ordinal.className = 'mooncake-warehouse-native-order';
-                ordinal.textContent = String(section.ordinal);
-                button.appendChild(ordinal);
-            }
-            button.addEventListener('click', event => {
-                event.preventDefault();
-                event.stopPropagation();
-                mooncakeWarehouseActivateSectionFromNativeTools(root, section.id);
-            });
-            fragment.appendChild(button);
+        const sectionIds = new Set(model.sections.map(section => section.id));
+        const buttons = new Map();
+        for (const button of [...tools.children]) {
+            const id = button.dataset.mooncakeWarehouseSectionId;
+            if (sectionIds.has(id)) buttons.set(id, button);
+            else button.remove();
         }
-        tools.replaceChildren(fragment);
+        let next = tools.firstElementChild;
+        for (const section of model.sections) {
+            let button = buttons.get(section.id);
+            if (!button) {
+                button = document.createElement('button');
+                button.type = 'button';
+                button.className = 'mooncake-warehouse-native-button';
+                button.dataset.mooncakeWarehouseSectionId = section.id;
+                const icon = document.createElement('span');
+                icon.className = 'mooncake-warehouse-native-icon';
+                button.appendChild(icon);
+            }
+            const label = `${section.title} (${section.count})`;
+            if (button.title !== label) {
+                button.title = label;
+                button.setAttribute('aria-label', label);
+            }
+            const active = section.id === model.activeSectionId;
+            if (button.getAttribute('aria-pressed') !== String(active)) {
+                button.setAttribute('aria-pressed', String(active));
+                button.classList.toggle('is-active', active);
+            }
+            if (button.firstElementChild.textContent !== section.icon) button.firstElementChild.textContent = section.icon;
+            let ordinal = button.firstElementChild.nextElementSibling;
+            if (section.ordinal > 0) {
+                if (!ordinal) {
+                    ordinal = document.createElement('span');
+                    ordinal.className = 'mooncake-warehouse-native-order';
+                    button.appendChild(ordinal);
+                }
+                if (ordinal.textContent !== String(section.ordinal)) ordinal.textContent = String(section.ordinal);
+            } else ordinal?.remove();
+            if (button !== next) tools.insertBefore(button, next);
+            next = button.nextElementSibling;
+        }
     }
 
     function mooncakeWarehouseAppendSectionHeading(panel, section, top, count, collapsed) {
@@ -26487,22 +26767,21 @@
         return JSON.stringify(records);
     }
 
+    function mooncakeWarehouseCreateQueueSection(queue) {
+        return queue.actionCount > 0 ? {
+            id: MOONCAKE_WAREHOUSE_SECTION_QUEUE,
+            title: mooncakeWarehouseText('queue'),
+            sourceQueue: queue,
+            actionCount: queue.actionCount,
+            count: queue.actionCount
+        } : null;
+    }
+
     function mooncakeWarehouseBuildPresentationModel(projection, metrics) {
         const state = mooncakeWarehouseEnsureState();
         const sectionRecords = sectionId => projection.bySection.get(sectionId) || [];
         const sectionsById = new Map();
-        const queueSection = projection.queue.actionCount > 0 ? {
-            id: MOONCAKE_WAREHOUSE_SECTION_QUEUE,
-            title: mooncakeWarehouseText('queue'),
-            records: sectionRecords(MOONCAKE_WAREHOUSE_SECTION_QUEUE),
-            sourceEquipment: projection.queue.equipment,
-            sourceQueue: projection.queue,
-            queue: true,
-            kind: 'queue',
-            actionCount: projection.queue.actionCount,
-            icon: mooncakeWarehouseGetSectionIcon({ id: MOONCAKE_WAREHOUSE_SECTION_QUEUE }),
-            emptyText: mooncakeWarehouseText('emptyCustom')
-        } : null;
+        const queueSection = mooncakeWarehouseCreateQueueSection(projection.queue);
         sectionsById.set(MOONCAKE_WAREHOUSE_SECTION_ENHANCE, {
             id: MOONCAKE_WAREHOUSE_SECTION_ENHANCE,
             title: mooncakeWarehouseText('enhance'),
@@ -26555,11 +26834,6 @@
             section.ordinal = section.kind === 'custom' ? mooncakeWarehouseGetCustomSectionOrdinal(state, section.id) : 0;
             section.icon = mooncakeWarehouseGetSectionIcon(section, section.ordinal);
         }
-        if (queueSection) {
-            queueSection.unavailableCount = mooncakeWarehouseGetUnavailableSectionCount(queueSection.id, queueSection.records, projection, sharedUnavailableKeys);
-            queueSection.count = queueSection.actionCount;
-        }
-
         const placements = new Map();
         const rows = [];
         const placeRecords = (records, y) => {
@@ -26841,7 +27115,7 @@
             signature: 'native-navigation'
         };
         const model = mooncakeWarehouseBuildPresentationModel(
-            mooncakeWarehouseBuildProjection([]),
+            mooncakeWarehouseBuildProjection([], mooncakeWarehouseGetQueuePlan()),
             navigationMetrics
         );
         // Native Favorites, category, and filtered views remain owned by the
@@ -26853,7 +27127,6 @@
     }
 
     function mooncakeWarehouseRender() {
-        mooncakeWarehouseRenderTimer = 0;
         mooncakeWarehouseRenderFrame = 0;
         if (document.hidden) {
             mooncakeWarehousePendingVisibleRender = true;
@@ -26900,15 +27173,17 @@
             // The native Favorites/category tabs and filtered results contain
             // only a subset of inventory. Leave those views entirely native so
             // Mooncake cannot override favorite ordering or infer missing cards.
-            if (!mooncakeWarehouseIsNativeAllItemsTab(inventoryRoot) ||
-                mooncakeWarehouseHasNativeInventoryFilter(inventoryRoot)) {
+            const nativeSection = !mooncakeWarehouseIsNativeAllItemsTab(inventoryRoot) ||
+                mooncakeWarehouseHasNativeInventoryFilter(inventoryRoot);
+            const root = nativeSection ? null : mooncakeWarehouseGetLayoutRoot(inventoryRoot, true);
+            mooncakeWarehouseAdvanceSectionSelection(inventoryRoot, root);
+            if (nativeSection) {
                 if (mooncakeWarehouseInventoryRoot || mooncakeWarehousePanel || mooncakeWarehousePinnedNodes.size) {
                     mooncakeWarehouseRestorePresentation({ keepExternal: true });
                 }
                 mooncakeWarehouseRenderNativeNavigation(inventoryRoot);
                 return;
             }
-            const root = mooncakeWarehouseGetLayoutRoot(inventoryRoot);
             if (!root) {
                 mooncakeWarehouseRestorePresentation({ keepExternal: true });
                 mooncakeWarehouseRenderNativeNavigation(inventoryRoot);
@@ -26933,7 +27208,7 @@
                 const originalPaddingTop = mooncakeWarehouseLayoutMetrics?.paddingTop ?? null;
                 mooncakeWarehouseLayoutMetrics = mooncakeWarehouseGetLayoutMetrics(root, entries, originalPaddingTop);
             }
-            const projection = mooncakeWarehouseBuildProjection(entries);
+            const projection = mooncakeWarehouseBuildProjection(entries, mooncakeWarehouseGetQueuePlan());
             mooncakeWarehouseRenderPresentation(root, projection, mooncakeWarehouseLayoutMetrics, inventoryRoot);
         } catch (error) {
             console.warn('[MoonCake] inventory warehouse render failed:', error);
@@ -26945,10 +27220,9 @@
     function mooncakeScheduleWarehouseRender(reason = 'unknown') {
         if (!mooncakeIsEnhancementInventoryWarehouseEnabled()) {
             mooncakeWarehousePendingVisibleRender = false;
-            if (mooncakeWarehouseRenderTimer) clearTimeout(mooncakeWarehouseRenderTimer);
             if (mooncakeWarehouseRenderFrame) cancelAnimationFrame(mooncakeWarehouseRenderFrame);
-            mooncakeWarehouseRenderTimer = 0;
             mooncakeWarehouseRenderFrame = 0;
+            mooncakeWarehouseLayoutRequested = false;
             return;
         }
         if (mooncakeWarehouseSunnyConflictLatched) {
@@ -26956,41 +27230,51 @@
             return;
         }
         if (reason === 'inventory-dom' || reason === 'inventory-root') mooncakeWarehouseGeometryDirty = true;
-        if (reason === 'items' || reason === 'action-completed' ||
-            reason === 'queue-handoff' || reason === 'current-equipment-expired' ||
-            reason === 'inventory-visible' ||
-            reason === 'document-visible') {
+        if (reason === 'items' || reason === 'queue-result' || reason === 'queue-handoff' || reason === 'current-equipment-expired' ||
+            reason === 'membership-set' || reason === 'section-selected' ||
+            reason === 'inventory-visible' || reason === 'document-visible') {
             mooncakeWarehouseInvalidateInventoryEntries(mooncakeWarehouseInventoryRoot);
         }
+        const queueOnly = reason === 'actions' || reason === 'queue-reconciled' ||
+            reason === 'queue-authoritative' || reason === 'queue-result' ||
+            reason === 'queue-settled' || reason === 'queue-collapsed' || reason === 'native-inventory-props';
+        if (!queueOnly) mooncakeWarehouseLayoutRequested = true;
         if (document.hidden) {
             mooncakeWarehousePendingVisibleRender = true;
-            if (mooncakeWarehouseRenderTimer) clearTimeout(mooncakeWarehouseRenderTimer);
             if (mooncakeWarehouseRenderFrame) cancelAnimationFrame(mooncakeWarehouseRenderFrame);
-            mooncakeWarehouseRenderTimer = 0;
             mooncakeWarehouseRenderFrame = 0;
             return;
         }
-        // DOM mutation bursts share one frame. Non-DOM state changes retain the
-        // short debounce below so queue leases and automatic materials settle.
-        if ((reason === 'inventory-dom' || reason === 'queue-handoff') &&
-            (mooncakeWarehouseRenderFrame || mooncakeWarehouseRenderTimer)) return;
-        if (mooncakeWarehouseRenderTimer) clearTimeout(mooncakeWarehouseRenderTimer);
-        if (mooncakeWarehouseRenderFrame) cancelAnimationFrame(mooncakeWarehouseRenderFrame);
-        mooncakeWarehouseRenderTimer = 0;
-        mooncakeWarehouseRenderFrame = 0;
-        if (reason === 'inventory-dom' || reason === 'queue-handoff') {
-            mooncakeWarehouseRenderFrame = requestAnimationFrame(() => mooncakeWarehouseRender());
-            return;
-        }
-        const delay = reason === 'inventory-resize' ? 90 : 45;
-        mooncakeWarehouseRenderTimer = setTimeout(() => mooncakeWarehouseRender(), delay);
+        if (mooncakeWarehouseRenderFrame || (queueOnly && !mooncakeWarehouseObservedRoot?.isConnected)) return;
+        mooncakeWarehouseRenderFrame = requestAnimationFrame(() => {
+            mooncakeWarehouseRenderFrame = 0;
+            if (mooncakeWarehouseLayoutRequested) {
+                mooncakeWarehouseLayoutRequested = false;
+                mooncakeWarehouseRender();
+                return;
+            }
+            const root = mooncakeWarehouseObservedRoot;
+            if (document.hidden || !root?.isConnected || !mooncakeWarehouseObservedRootVisible) {
+                mooncakeWarehousePendingVisibleRender = true;
+                return;
+            }
+            try {
+                const queueSection = mooncakeWarehouseCreateQueueSection(mooncakeWarehouseGetQueuePlan());
+                mooncakeWarehouseSyncQueueDock(root, { queueSection });
+            } catch (error) {
+                console.warn('[MoonCake] enhancement queue render failed:', error);
+                mooncakeScheduleWarehouseRender('inventory-root');
+            }
+        });
     }
 
     function mooncakeWarehouseHandleCharacterChange() {
         mooncakeWarehouseClearStableQueueState();
         mooncakeWarehouseState = null;
         mooncakeWarehouseLoadedCharacterId = null;
+        mooncakeWarehouseQueuePlan = null;
         mooncakeWarehouseInventoryStateSignature = '';
+        mooncakeWarehouseSavedInventoryFilters.delete(mooncakeWarehouseObservedRoot);
         mooncakeWarehouseInvalidateStateCaches();
         mooncakeWarehouseMenuTarget = null;
         mooncakeWarehouseMenuSequence += 1;
@@ -27656,13 +27940,17 @@
         const input = event.target instanceof Element
             ? event.target.closest?.('[class*="Inventory_itemFilter"] input')
             : null;
-        if (!input || !input.closest('[class*="Inventory_inventory"]')) return;
+        const inventory = input?.closest('[class*="Inventory_inventory"]');
+        if (!inventory || mooncakeWarehouseWritingInventoryFilter) return;
+        const root = inventory.querySelector('[class*="Inventory_items"]');
+        if (mooncakeWarehousePendingSection?.root === root) mooncakeWarehouseCancelSectionSelection();
+        if (root) mooncakeWarehouseSavedInventoryFilters.delete(root);
         mooncakeWarehouseInvalidateInventoryEntries();
         mooncakeScheduleWarehouseRender('native-inventory-filter');
     }
 
     const MOONCAKE_WAREHOUSE_INVENTORY_STRUCTURE_SELECTOR =
-        '[class*="Inventory_itemGrid"], [class*="Item_itemContainer"]';
+        '[class*="Inventory_itemGrid"], [class*="Item_itemContainer"], [class*="TabsComponent_tabPanelsContainer"], [class*="TabPanel_tabPanel"]';
     const MOONCAKE_WAREHOUSE_INVENTORY_ROOT_SELECTOR =
         '[class*="Inventory_inventory"], [class*="Inventory_items"]';
 
@@ -35315,15 +35603,6 @@
         Object.assign(row.style, {
             display: 'inline-flex', alignItems: 'center', flexWrap: 'wrap', gap: '3px', minWidth: '0', maxWidth: '100%'
         });
-        if (options.label) {
-            const label = document.createElement('span');
-            label.textContent = options.label;
-            label.setAttribute('aria-hidden', 'true');
-            Object.assign(label.style, {
-                padding: '0 1px', color: 'rgba(215,222,240,.66)', fontSize: '10px', fontWeight: '700', whiteSpace: 'nowrap'
-            });
-            row.appendChild(label);
-        }
         (Array.isArray(values) ? values : []).forEach(value => {
             const prefix = options.prefix === false ? '' : '+';
             const label = `${prefix}${value}`;
@@ -35395,17 +35674,17 @@
     }
 
     function mooncakeCreateLazyEnhancementProtectionShortcuts(contextKey) {
-        const shortcuts = mooncakeGetLazyEnhancementShortcuts();
+        const levels = mooncakeGetLazyEnhancementShortcuts().protect;
+        if (!levels.length) return null;
         const control = mooncakeCreateLazyEnhancementControlRoot('protect', contextKey);
         control.setAttribute('role', 'toolbar');
         control.setAttribute('aria-label', isZH ? '懒鬼按钮保护快捷' : 'Lazy protection shortcuts');
         Object.assign(control.style, {
             display: 'flex', flexFlow: 'row wrap', alignItems: 'center', gap: '4px 5px', width: '100%', margin: '5px 0 2px', padding: '0'
         });
-        control.appendChild(mooncakeCreateLazyEnhancementButtonRow(shortcuts.protect, 'protect', {
-            label: isZH ? '保护' : 'Protect', titleFactory: value => isZH ? `保护起始等级 +${value}` : `Protection start +${value}`
+        control.appendChild(mooncakeCreateLazyEnhancementButtonRow(levels, 'protect', {
+            titleFactory: value => isZH ? `保护起始等级 +${value}` : `Protection start +${value}`
         }));
-        control.hidden = shortcuts.protect.length === 0;
         return mooncakeBindLazyEnhancementControl(control);
     }
 
@@ -35441,7 +35720,7 @@
             return null;
         }
         if (!control) control = mooncakeCreateLazyEnhancementProtectionShortcuts(contextKey);
-        if (anchor.nextElementSibling !== control) anchor.insertAdjacentElement('afterend', control);
+        if (control && anchor.nextElementSibling !== control) anchor.insertAdjacentElement('afterend', control);
         return control;
     }
 
@@ -39243,6 +39522,61 @@
 
     let mooncakeEnhancePricingItemHrid = null;
 
+    function mooncakeCreateEnhanceProtectionBuyBox() {
+        const box = document.createElement('div');
+        box.id = MOONCAKE_ENH_PROTECTION_BUY_ID;
+        Object.assign(box.style, {
+            marginTop: '8px',
+            padding: '0',
+            border: '0',
+            borderRadius: '0',
+            background: 'transparent',
+            color: 'var(--color-text-dark-mode)',
+            fontSize: '13px',
+            boxSizing: 'border-box'
+        });
+
+        const expectedLine = document.createElement('div');
+        expectedLine.setAttribute('data-mooncake-enh-expected-line', '1');
+        Object.assign(expectedLine.style, {
+            marginBottom: '5px',
+            color: 'rgba(230,238,255,.72)',
+            fontSize: '12px',
+            lineHeight: '1.25'
+        });
+        const expectedButton = document.createElement('button');
+        expectedButton.type = 'button';
+        Object.assign(expectedButton.style, {
+            border: '0',
+            padding: '0',
+            margin: '0',
+            background: 'transparent',
+            color: 'inherit',
+            font: 'inherit',
+            cursor: 'pointer',
+            textDecoration: 'underline',
+            textDecorationColor: 'rgba(230,238,255,.28)',
+            textUnderlineOffset: '2px'
+        });
+        const expectedTime = document.createElement('span');
+        Object.assign(expectedTime.style, {
+            color: 'rgba(230,238,255,.56)',
+            fontVariantNumeric: 'tabular-nums'
+        });
+        expectedLine.append(expectedButton, expectedTime);
+
+        const cards = document.createElement('div');
+        cards.setAttribute('data-mooncake-enh-protection-cards', '1');
+        Object.assign(cards.style, {
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            gap: '8px'
+        });
+        box.append(expectedLine, cards);
+        return box;
+    }
+
     function ensureMooncakeEnhanceProtectionBuyBox(options = null) {
         // A few callers invoke this directly rather than through the debounced
         // scheduler. Keep those calls from racing a native repeat-count write.
@@ -39377,29 +39711,25 @@
             ? `${mooncakeGetEnhancementRouteSignature(routeRecommendation.route)}:${routeRecommendation.fallback ? 1 : 0}`
             : '';
         const sig = `${baseHrid}|${baseStartLevel}|${protHrid || ''}|${targetLevel ?? ''}|${protectLevel}|${isCurrentAction ? 1 : 0}|${currentPlanCount}|${mooncakeFormatExpectedQty(expectedActions)}|${mooncakeFormatExpectedQty(expectedProtectQty)}|${timeSignature}|${protectionPriceSignature}|${statusSignature}|${routeSignature}`;
+        const mountedBox = existingBox?.parentElement === mount ? existingBox : null;
+        const shortageFooter = mount.querySelector(':scope > #mwitools-procurement-production');
+        // MWITools appends the footer to the info column on each shortage
+        // update. Keep this box before it regardless of which script mounts first.
+        if (mountedBox && shortageFooter && (mountedBox.compareDocumentPosition(shortageFooter) & Node.DOCUMENT_POSITION_PRECEDING)) {
+            mount.insertBefore(mountedBox, shortageFooter);
+        }
         const currentPlanControlsPresent = !isCurrentAction || !!mount.querySelector(`#${MOONCAKE_ENH_CURRENT_PLAN_ID}`);
-        if (existingBox?.parentElement === mount && existingBox.dataset.sig === sig && currentPlanControlsPresent) return;
+        if (mountedBox?.dataset.sig === sig && currentPlanControlsPresent) return;
 
-        removeMooncakeEnhanceProtectionBuyBox();
-        const box = document.createElement('div');
-        box.id = MOONCAKE_ENH_PROTECTION_BUY_ID;
-        box.dataset.sig = sig;
-        Object.assign(box.style, {
-            marginTop: '8px',
-            padding: '0',
-            border: '0',
-            borderRadius: '0',
-            background: 'transparent',
-            color: 'var(--color-text-dark-mode)',
-            fontSize: '13px',
-            boxSizing: 'border-box'
-        });
+        if (!mountedBox) removeMooncakeEnhanceProtectionBuyBox();
+        const box = mountedBox || mooncakeCreateEnhanceProtectionBuyBox();
 
         // A Philosopher's Mirror is a separate synthesis route, not a normal
         // protection material. Present it beside the normal-material helper
         // rather than inserting an invalid item into the native picker.
+        box.querySelector(':scope > [data-mooncake-enhancement-route-notice]')?.remove();
         const routeNotice = mooncakeBuildEnhancementRouteNotice(routeRecommendation);
-        if (routeNotice) box.appendChild(routeNotice);
+        if (routeNotice) box.prepend(routeNotice);
 
         mooncakeMountCurrentEnhancePlanControls({
             panel,
@@ -39414,21 +39744,15 @@
         });
         mooncakeRenderEnhancePlanRequirementStatus(panel);
 
-        if (Number.isFinite(expectedActions) && expectedActions > 0) {
-            const expectedLine = document.createElement('div');
-            Object.assign(expectedLine.style, {
-                marginBottom: '5px',
-                color: 'rgba(230,238,255,.72)',
-                fontSize: '12px',
-                lineHeight: '1.25'
-            });
-
+        const expectedLine = box.querySelector(':scope > [data-mooncake-enh-expected-line]');
+        const [expectedButton, expectedTime] = expectedLine.children;
+        expectedLine.hidden = !(Number.isFinite(expectedActions) && expectedActions > 0);
+        if (!expectedLine.hidden) {
             const expectedIncrement = Math.max(1, Math.ceil(expectedActions));
-            const expectedButton = document.createElement('button');
-            expectedButton.type = 'button';
-            expectedButton.textContent = isZH
+            const expectedLabel = isZH
                 ? `期望 ${mooncakeFormatExpectedQty(expectedActions)} 次`
                 : `Expected actions ${mooncakeFormatExpectedQty(expectedActions)}`;
+            if (expectedButton.textContent !== expectedLabel) expectedButton.textContent = expectedLabel;
             const planCountInput = mooncakeFindEnhancePlanCountInput(panel);
             expectedButton.title = planCountInput
                 ? (isZH
@@ -39437,19 +39761,7 @@
                 : (isZH
                     ? `点击将强化次数增加 ${expectedIncrement} 次`
                     : `Add ${expectedIncrement} enhancement actions`);
-            Object.assign(expectedButton.style, {
-                border: '0',
-                padding: '0',
-                margin: '0',
-                background: 'transparent',
-                color: 'inherit',
-                font: 'inherit',
-                cursor: 'pointer',
-                textDecoration: 'underline',
-                textDecorationColor: 'rgba(230,238,255,.28)',
-                textUnderlineOffset: '2px'
-            });
-            expectedButton.addEventListener('click', event => {
+            expectedButton.onclick = event => {
                 event.preventDefault();
                 event.stopPropagation();
                 const result = mooncakeAddExpectedEnhanceAttempts(panel, expectedActions);
@@ -39462,31 +39774,20 @@
                         ? `已将计划次数增加至 ${result.next} 次`
                         : `Planned count increased to ${result.next}`;
                 }
-            });
-            expectedLine.appendChild(expectedButton);
+            };
 
+            let timeLabel = '';
             if (Number.isFinite(expectedTimeSeconds) && expectedTimeSeconds >= 0) {
-                const expectedTime = document.createElement('span');
-                expectedTime.textContent = isZH
+                timeLabel = isZH
                     ? ` · 期望耗时 ${mooncakeFormatEnhancementRiskTime(expectedTimeSeconds)}`
                     : ` · Expected time ${mooncakeFormatEnhancementRiskTime(expectedTimeSeconds)}`;
-                Object.assign(expectedTime.style, {
-                    color: 'rgba(230,238,255,.56)',
-                    fontVariantNumeric: 'tabular-nums'
-                });
-                expectedLine.appendChild(expectedTime);
             }
-            box.appendChild(expectedLine);
+            if (expectedTime.textContent !== timeLabel) expectedTime.textContent = timeLabel;
+        } else {
+            expectedButton.onclick = null;
         }
 
-        const row = document.createElement('div');
-        Object.assign(row.style, {
-            display: 'flex',
-            flexWrap: 'wrap',
-            alignItems: 'center',
-            gap: '8px'
-        });
-
+        const cards = [];
         if (protectionCandidates.length) {
             for (const candidate of protectionCandidates) {
                 const shortage = protectionShortages.get(candidate.hrid);
@@ -39508,7 +39809,7 @@
                 const titleSuffix = buyBtn.children[1]?.children[0]?.children[1];
                 if (titleSuffix) titleSuffix.setAttribute('data-mooncake-enh-plan-protection-summary', '1');
                 mooncakeApplyEnhanceProtectionShortageVisual(buyBtn, shortage);
-                row.appendChild(buyBtn);
+                cards.push(buyBtn);
             }
         } else {
             const empty = document.createElement('span');
@@ -39517,7 +39818,7 @@
                 opacity: '0.55',
                 fontSize: '12px'
             });
-            row.appendChild(empty);
+            cards.push(empty);
         }
 
         if (isCurrentAction && Number.isFinite(targetLevel)) {
@@ -39529,11 +39830,12 @@
                 onClick: () => mooncakeOpenMarketplaceForHrid(baseHrid, targetLevel),
                 marketReport: { itemHrid: baseHrid, level: targetLevel }
             });
-            row.appendChild(targetBtn);
+            cards.push(targetBtn);
         }
 
-        box.appendChild(row);
-        mount.appendChild(box);
+        box.querySelector(':scope > [data-mooncake-enh-protection-cards]').replaceChildren(...cards);
+        if (!mountedBox) mount.insertBefore(box, shortageFooter);
+        box.dataset.sig = sig;
     }
 
     function scheduleMooncakeEnhanceProtectionBuyBox(delay = 0, force = false) {

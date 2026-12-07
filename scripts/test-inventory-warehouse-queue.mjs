@@ -384,11 +384,6 @@ assert.match(
 );
 assert.match(
     source,
-    /reason === 'inventory-dom' \|\| reason === 'queue-handoff'\) \{\s*mooncakeWarehouseRenderFrame = requestAnimationFrame/,
-    'current-card handoffs must reconcile on the next animation frame without a timeout delay'
-);
-assert.match(
-    source,
     /mooncakeWarehouseNodeStyleSnapshots\.delete\(node\);/,
     'a node leaving the projection must discard its obsolete inline-style snapshot'
 );

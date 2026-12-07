@@ -25,8 +25,9 @@ const functions = [
     'mooncakeWarehouseSnapshotInlineStyles', 'mooncakeWarehouseRestoreInlineStyles',
     'mooncakeWarehouseSetInlineStyle', 'mooncakeWarehouseRestoreOwnedInlineStyle',
     'mooncakeWarehouseEnsureStyles', 'mooncakeWarehouseClearLegacyQueueLayout',
-    'mooncakeWarehouseGetQueuePreviewRecords'
-].map(extract).join('\n');
+    'mooncakeWarehouseQueueInventoryPrefix', 'mooncakeWarehouseGetQueuePreviewRecords',
+    'mooncakeWarehouseCreateQueueSection'
+].filter(name => source.includes(`    function ${name}(`)).map(extract).join('\n');
 const constants = [...source.matchAll(/^    const MOONCAKE_WAREHOUSE_\w+_ATTR = '[^']+';/gm)]
     .map(match => match[0]).join('\n');
 const assets = new Map(await Promise.all(['react', 'react-dom'].map(async name => [

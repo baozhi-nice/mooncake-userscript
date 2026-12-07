@@ -17,11 +17,24 @@ const functions = [
     'mooncakeWarehouseEnsureStyles', 'mooncakeWarehouseClearLegacyQueueLayout',
     'mooncakeWarehouseGetLayoutMetrics',
     'mooncakeWarehouseSyncInventoryScroll', 'mooncakeWarehouseGetNativeTabsComponent',
-    'mooncakeWarehouseGetQueuePreviewRecords', 'mooncakeWarehouseGetNativeInventoryOwner',
-    'mooncakeWarehouseGetNativeItemRuntime', 'mooncakeWarehouseRenderNativeQueueItems',
+    'mooncakeWarehouseQueueInventoryPrefix', 'mooncakeWarehouseGetQueuePreviewRecords',
+    'mooncakeWarehouseGetNativeInventoryOwner', 'mooncakeWarehouseGetNativeItemRuntime',
+    'mooncakeWarehouseNativeQueueHandlerKeys', 'mooncakeWarehouseNativeQueueStockChanged',
+    'mooncakeWarehouseNativeQueueItemInputs', 'mooncakeWarehouseSameQueueInputs',
+    'mooncakeWarehouseRenderNativeQueueItems', 'mooncakeWarehouseCreateQueueSection',
     'mooncakeWarehouseDisposeQueueDock',
     'mooncakeWarehouseCreateQueuePreviewHeader', 'mooncakeWarehouseSyncQueueDock',
-    'mooncakeWarehouseRemoveQueueDock', 'mooncakeWarehouseRestorePresentation'
+    'mooncakeWarehouseRemoveQueueDock', 'mooncakeWarehouseRestorePresentation',
+    'mooncakeWarehouseGetNativeTabsContainer', 'mooncakeWarehouseGetNativeTabsFlexContainer',
+    'mooncakeWarehouseMeasureNativeTab', 'mooncakeWarehouseRemoveNativeSectionTools',
+    'mooncakeWarehouseGetNativeInventoryFilter', 'mooncakeWarehouseHasNativeInventoryFilter',
+    'mooncakeWarehouseIsNativeAllItemsTab', 'mooncakeWarehouseGetLayoutRoot',
+    'mooncakeWarehouseActivateSectionFromNativeTools', 'mooncakeWarehouseCancelSectionSelection',
+    'mooncakeWarehouseWriteInventoryFilter', 'mooncakeWarehouseRestoreInventoryFilter',
+    'mooncakeWarehouseAdvanceSectionSelection', 'mooncakeWarehouseBindNativeTabSelection',
+    'mooncakeWarehouseSyncNativeSectionTools', 'mooncakeWarehouseTrackNativeInventoryFilter',
+    'mooncakeWarehouseSetSectionCollapsed', 'mooncakeWarehouseSetActiveSection',
+    'mooncakeScheduleWarehouseRender', 'mooncakeGetMapEntry'
 ].map(extractFunction).join('\n');
 const nativeBundle = process.argv[2];
 if (!nativeBundle) throw new Error('Pass the downloaded official main.*.chunk.js bundle path to test native Item behavior.');
@@ -74,6 +87,9 @@ header { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
 <button id="upgrade">强化结果更新</button><button id="combat">切换战斗</button>
 <button id="lock">锁定装备</button>
 <button id="handoff">运行强化异步更新检查</button>
+<button id="incremental">运行队列刷新与收起检查</button>
+<button id="navigation">运行分区切换检查</button>
+<label><input id="update-on-press" type="checkbox">按住分区时更新数量</label>
 </header><pre id="result" role="status">等待检查</pre><div id="stage"></div>
 <pre id="action" role="log">尚未操作物品</pre>
 <script src="/react.js"></script><script src="/react-dom.js"></script>
@@ -87,7 +103,24 @@ const mooncakeWarehouseIdentityKey = (hrid, level) => hrid + ':' + (Number(level
 const mooncakeInventoryCharacterItems = value => [...value.values()].filter(item => item.itemLocationHrid === '/item_locations/inventory' && item.count > 0);
 const mooncakeGetFiberKey = element => Object.keys(element).find(key => key.startsWith('__reactFiber$'));
 let characterInventoryItems = new Map(), mooncakeWarehouseNativeItemRuntime = null;
+let itemDetailMap = null, mooncakeWarehouseQueueDock = null;
 const mooncakeWarehouseNativeQueueRoots = new Map(), mooncakeWarehouseNativeInventoryOwners = new Map();
+const MOONCAKE_WAREHOUSE_SECTION_QUEUE = 'system:current-queue';
+const MOONCAKE_WAREHOUSE_SYSTEM_SECTIONS = new Set([MOONCAKE_WAREHOUSE_SECTION_QUEUE]);
+const mooncakeWarehouseNativeTabBindings = new WeakSet(), mooncakeWarehouseSavedInventoryFilters = new WeakMap();
+let mooncakeWarehouseNativeTools, mooncakeWarehouseNativeTabMeasurement, mooncakeWarehousePendingSection;
+let mooncakeWarehouseRequestedNativeTab, mooncakeWarehouseWritingInventoryFilter;
+let mooncakeWarehouseObservedRoot, mooncakeWarehouseObservedRootVisible = true;
+let mooncakeWarehouseRenderFrame = 0, mooncakeWarehouseLayoutRequested = false;
+let mooncakeWarehousePendingVisibleRender = false, mooncakeWarehouseSunnyConflictLatched = false;
+let warehouseState, navigation = false, navigationCount = 1, layoutCalls = 0, itemCalls = 0, rootCalls = 0;
+const mooncakeWarehouseEnsureState = () => warehouseState;
+const mooncakeWarehouseSaveState = () => {};
+const mooncakeWarehouseGetCustomCategory = id => id === 'custom:one' || id === 'custom:two';
+const mooncakeWarehouseGetQueuePlan = () => ({...model.queueSection.sourceQueue,actionCount:model.queueSection.actionCount});
+const mooncakeIsEnhancementInventoryWarehouseEnabled = () => true;
+const mooncakeWarehouseInvalidateInventoryEntries = () => {};
+const mooncakeIsVisibleElement = element => element.isConnected && getComputedStyle(element).display !== 'none';
 const isZH = true;
 const actionLog = [];
 function recordAction(name, args) {
@@ -96,7 +129,7 @@ function recordAction(name, args) {
 }
 const mooncakeWarehouseOpenManager = () => recordAction('warehouse-manager', []);
 ${nativeFixture}
-const requireGame = {c:{react:{exports:React}, renderer:{exports:ReactDOM}}, m:{}};
+const requireGame = {c:{react:{exports:React}, renderer:{exports:{...ReactDOM, render(...args) {rootCalls++;return ReactDOM.render(...args);}}}}, m:{}};
 window.webpackJsonprpg_web = [];
 window.webpackJsonprpg_web.push = function([chunks, modules]) {
     for (const [key, factory] of Object.entries(modules)) {
@@ -108,7 +141,6 @@ window.webpackJsonprpg_web.push = function([chunks, modules]) {
 const mooncakeWarehouseDisconnectCurrentEquipmentObserver = () => {};
 const mooncakeWarehouseClearCurrentEquipmentLease = () => {};
 const mooncakeWarehouseResetInventoryEntries = () => {};
-const mooncakeWarehouseRemoveNativeSectionTools = () => {};
 let mooncakeWarehousePinnedNodes = new Set(), mooncakeWarehouseInventoryRoot = null;
 let mooncakeWarehouseRootStyleSnapshot, mooncakeWarehousePanel, mooncakeWarehousePanelSignature;
 let mooncakeWarehousePinnedLayoutSignature, mooncakeWarehouseLayoutSignature, mooncakeWarehouseLayoutMetrics, mooncakeWarehouseGeometryDirty;
@@ -117,16 +149,37 @@ const result = document.getElementById('result');
 const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
 const assert = (condition, message) => { if (!condition) throw new Error(message); };
 const current = () => document.querySelector('.Inventory_inventory__17CH2');
-let owner, model, scheduled = false;
+let owner, model;
 function syncQueue() { mooncakeWarehouseSyncQueueDock(stage.querySelector('.Inventory_items__6SXv0'), model); }
-function mooncakeScheduleWarehouseRender() {
-    if (!scheduled) { scheduled = true; requestAnimationFrame(() => { scheduled = false; syncQueue(); }); }
+function syncNavigation(panel) {
+    mooncakeWarehouseSyncNativeSectionTools(mooncakeWarehouseObservedRoot, {
+        activeSectionId:panel ? warehouseState.activeSectionId : null,
+        sections:[{id:'custom:one',title:'分区一',count:navigationCount,icon:'▤',ordinal:1},
+            {id:'custom:two',title:'分区二',count:2,icon:'⚒',ordinal:2}]
+    });
+}
+function mooncakeWarehouseRender() {
+    layoutCalls++;
+    if (navigation) {
+        const root = mooncakeWarehouseObservedRoot;
+        const panel = mooncakeWarehouseIsNativeAllItemsTab(root) && !mooncakeWarehouseHasNativeInventoryFilter(root)
+            ? mooncakeWarehouseGetLayoutRoot(root,true) : null;
+        mooncakeWarehouseAdvanceSectionSelection(root,panel);
+        syncNavigation(panel);
+    }
+    syncQueue();
 }
 function updateProps(next) {
-    const previous = owner.props; owner.props = {...previous, ...next}; owner.componentDidUpdate(previous);
+    const previous = owner.props; owner.props = {...previous, ...next}; owner.componentDidUpdate?.(previous);
 }
 function mount(width = 630, height = 840, count = 13, emptyInventory = false) {
+    const search = stage.querySelector('.Inventory_itemFilter__fixture');
+    if (search) ReactDOM.unmountComponentAtNode(search);
+    mooncakeWarehouseCancelSectionSelection();
     mooncakeWarehouseRestorePresentation();
+    warehouseState = {activeSectionId:null,hiddenSections:{},sectionCollapsed:{}};
+    navigation = false;
+    itemDetailMap = null;
     stage.style.width = width + 'px'; stage.style.height = height + 'px';
     stage.innerHTML = '<div class="Inventory_inventory__17CH2"><div class="assets">物品排序 · 战斗着装评分 · 总资产<article><h2>今日盈亏：-1.19B</h2>近7天日均 · 最近记录</article></div><div class="Inventory_items__6SXv0"><div class="TabsComponent_tabsComponent__3PqGp"><div class="TabsComponent_tabsContainer__3BDUp"><div class="MuiTabs-root"><div class="MuiTabs-scroller"><div class="MuiTabs-flexContainer"></div></div></div></div><div class="TabsComponent_tabPanelsContainer__26mzo"><div class="TabPanel_tabPanel__tXMJF"><div class="Inventory_itemGrid__20YAH"></div></div><div class="TabPanel_tabPanel__tXMJF TabPanel_hidden__26UM3" id="category-panel"><div class="Inventory_itemGrid__20YAH"></div></div></div></div></div></div>';
     const list = stage.querySelector('.MuiTabs-flexContainer');
@@ -134,6 +187,8 @@ function mount(width = 630, height = 840, count = 13, emptyInventory = false) {
         const button = document.createElement('button');
         button.textContent = ['▦','♥','●','▣','▤','▥','⚒','◆'][i % 8];
         button.setAttribute('aria-label', '分类' + i);
+        button.setAttribute('role', 'tab');
+        button.setAttribute('aria-selected', String(i === 0));
         button.onclick = () => switchCategory(i !== 0);
         list.appendChild(button);
     }
@@ -147,6 +202,7 @@ function mount(width = 630, height = 840, count = 13, emptyInventory = false) {
         }
     }
     const root = stage.querySelector('.Inventory_items__6SXv0');
+    mooncakeWarehouseObservedRoot = root;
     mooncakeWarehouseSyncInventoryScroll(root);
     const records = Array.from({length:count}, (_, i) => ({itemHrid:'/items/' + (i < 4 ? 'equipment_' : 'material_') + i,
         enhancementLevel:i < 4 ? 3 : 0, group:i < 4 ? 'equipment' : 'material', actionKey:'action_' + i}));
@@ -156,6 +212,8 @@ function mount(width = 630, height = 840, count = 13, emptyInventory = false) {
         return [item.hash, item];
     }));
     owner = new FixtureInventory(characterInventoryItems);
+    const renderItem = owner.renderItem;
+    owner.renderItem = function(...args) { itemCalls++; return renderItem.apply(this,args); };
     current().__reactFiber$fixture = {return:{stateNode:owner}};
     model = {queueSection:{title:'当前强化队列', actionCount:count ? 4 : 0,
         sourceQueue:{equipment:records.filter(record => record.group === 'equipment'), protection:[], materials:records.filter(record => record.group === 'material')}}};
@@ -165,6 +223,8 @@ function switchCategory(category) {
     const panels = [...stage.querySelectorAll('.TabPanel_tabPanel__tXMJF')];
     panels[0].classList.toggle('TabPanel_hidden__26UM3', category);
     panels[1].classList.toggle('TabPanel_hidden__26UM3', !category);
+    [...stage.querySelectorAll('[role="tab"]')].forEach((button,index) =>
+        button.setAttribute('aria-selected',String(index === Number(category))));
     mooncakeWarehouseSyncInventoryScroll(stage.querySelector('.Inventory_items__6SXv0'));
     syncQueue();
 }
@@ -318,6 +378,143 @@ document.getElementById('handoff').onclick = async () => {
         result.textContent='PASS '+checks.length+' 项\n'+checks.join('\n');
     } catch(error) {result.textContent='FAIL: '+error.message;console.error(error);}
 };
+
+document.getElementById('incremental').onclick = async () => {
+    try {
+        mount(630,840,21,true);
+        const items = new Map();
+        itemDetailMap = {};
+        for (const item of owner.props.characterItemMap.values()) {
+            const hash = '7::/item_locations/inventory::' + item.itemHrid + '::' + item.enhancementLevel;
+            items.set(hash,{...item,hash});
+            itemDetailMap[item.itemHrid] = F.getDetailByHrid(item.itemHrid);
+        }
+        updateProps({character:{id:7},characterItemMap:items});
+        await frame();
+        const oldCalls = itemCalls, oldRoots = rootCalls, oldLayouts = layoutCalls;
+        const unrelatedHash = '7::/item_locations/inventory::/items/unrelated::0';
+        for (let i=1; i<=10; i++) {
+            syncQueue();
+            const next = new Map(owner.props.characterItemMap);
+            next.set(unrelatedHash,{hash:unrelatedHash,itemHrid:'/items/unrelated',enhancementLevel:0,count:i,
+                itemLocationHrid:'/item_locations/inventory'});
+            updateProps({characterItemMap:next});
+            await frame();
+        }
+        assert(itemCalls===oldCalls && rootCalls===oldRoots && layoutCalls===oldLayouts,'重复同步或无关库存触发了队列渲染');
+        const cards = () => [...stage.querySelectorAll('[data-mooncake-warehouse-queue-preview-item] .Item_item__fixture')];
+        const previousCards = cards();
+        const materialHash = '7::/item_locations/inventory::/items/material_4::0';
+        const next = new Map(owner.props.characterItemMap);
+        next.set(materialHash,{...next.get(materialHash),count:101});
+        updateProps({characterItemMap:next});
+        await frame();
+        assert(itemCalls===oldCalls+1 && rootCalls===oldRoots+1 && layoutCalls===oldLayouts,'单个材料数量变化触发了整队列重建或布局');
+        assert(cards().every((card,i)=>card===previousCards[i]) && cards()[4].querySelector('.Item_count__fixture').textContent==='101',
+            '材料数量未更新或组件节点被替换');
+
+        const dock = stage.querySelector('[data-mooncake-warehouse-queue-dock]');
+        const toggle = dock.querySelector('.mooncake-warehouse-queue-toggle');
+        const grid = dock.querySelector('.mooncake-warehouse-queue-preview-grid');
+        const beforeCollapseCalls = itemCalls;
+        cards()[0].click();
+        assert(document.querySelector('[role=dialog]'),'折叠前未打开原生菜单');
+        toggle.focus();
+        toggle.click();
+        await frame();
+        assert(grid.hidden && getComputedStyle(grid).display==='none' && !cards().length && !document.querySelector('[role=dialog]'),
+            '收起后仍有图标或残留的物品菜单');
+        assert(document.activeElement===toggle && toggle.getAttribute('aria-expanded')==='false','收起时丢失标题焦点或无障碍状态');
+        dock.querySelector('.mooncake-warehouse-queue-settings').click();
+        assert(actionLog.at(-1)?.name==='warehouse-manager' && grid.hidden,'齿轮影响了折叠状态');
+        const latest = new Map(owner.props.characterItemMap);
+        latest.set(materialHash,{...latest.get(materialHash),count:107});
+        updateProps({characterItemMap:latest});
+        model.queueSection.actionCount=6;
+        mooncakeScheduleWarehouseRender('queue-result');
+        await frame();
+        assert(itemCalls===beforeCollapseCalls && toggle.textContent.includes('6'),'收起后没有暂停图标准备或任务数未更新');
+        toggle.click();
+        await frame();
+        assert(!grid.hidden && cards().length===21 && cards()[4].querySelector('.Item_count__fixture').textContent==='107',
+            '展开后未读取最新库存');
+        assert(layoutCalls===oldLayouts,'折叠或展开安排了整背包投影');
+        result.textContent='PASS\n21 张卡片连续 10 次相同同步和无关更新，物品工厂与队列根调用均为 0\n单材料更新，物品工厂 1 次、队列根 1 次、仓库布局 0 次\n收起清理原生菜单并保持焦点，展开显示最新数量';
+    } catch (error) { result.textContent='FAIL: '+error.message; console.error(error); }
+};
+
+function prepareNavigation() {
+    mount(630,840,13,true);
+    navigation = true;
+    navigationCount = 1;
+    const searchHost = document.createElement('div');
+    searchHost.className = 'Inventory_itemFilter__fixture';
+    current().prepend(searchHost);
+    function ControlledSearch() {
+        const [value,setValue] = React.useState('保留的搜索词');
+        searchHost.dataset.query = value;
+        return React.createElement('input',{type:'search',value,onChange:event=>setValue(event.target.value),'aria-label':'物品搜索'});
+    }
+    ReactDOM.render(React.createElement(ControlledSearch),searchHost);
+    switchCategory(true);
+    syncNavigation(null);
+    const nativeTabs = [...stage.querySelectorAll('[role="tab"]')];
+    // The selection attribute and the visibility of the native panel can
+    // become ready on different frames.
+    nativeTabs[0].onclick = () => nativeTabs.forEach((tab,i)=>tab.setAttribute('aria-selected',String(i===0)));
+    const revealAll = () => { switchCategory(false); mooncakeScheduleWarehouseRender('native-inventory-tab'); };
+    return { nativeTabs, searchHost, revealAll };
+}
+document.addEventListener('input', mooncakeWarehouseTrackNativeInventoryFilter, true);
+document.getElementById('navigation').onclick = async () => {
+    try {
+        const {nativeTabs,searchHost,revealAll} = prepareNavigation();
+        const [first,second] = mooncakeWarehouseNativeTools.children;
+        first.focus();
+        navigationCount++;
+        syncNavigation(null);
+        assert(first.isConnected && mooncakeWarehouseNativeTools.children[0]===first && document.activeElement===first,
+            '更新数量时替换按钮或使按钮失焦');
+        first.click();
+        await frame();
+        assert(nativeTabs[0].getAttribute('aria-selected')==='true' && searchHost.dataset.query==='' &&
+            warehouseState.activeSectionId===null && first.getAttribute('aria-pressed')==='false',
+            '原生搜索未退出或面板未就绪就选中了分区');
+        second.click();
+        revealAll();
+        await frame();
+        assert(warehouseState.activeSectionId==='custom:two' && second.getAttribute('aria-pressed')==='true',
+            '快速 A → B 切换没有应用最后一次选择');
+        assert(second===mooncakeWarehouseNativeTools.children[1],'选中状态改变时重建按钮');
+        nativeTabs[1].click();
+        await frame();
+        assert(warehouseState.activeSectionId===null && searchHost.dataset.query==='保留的搜索词','返回原生分类未恢复搜索');
+        first.click();
+        await frame();
+        nativeTabs[1].click();
+        revealAll();
+        await frame();
+        assert(warehouseState.activeSectionId===null && searchHost.dataset.query==='保留的搜索词',
+            '被取消的旧选择覆盖了原生分类操作');
+        // Keep an already-selected section id while the game is displaying a
+        // new search. Clicking the section again must restore its presentation.
+        warehouseState.activeSectionId='custom:two';
+        second.click();
+        await frame();
+        assert(second.getAttribute('aria-pressed')==='true' && searchHost.dataset.query==='','同分区重选未恢复内容');
+        scrollToInventory();
+        result.textContent='PASS\n数量与选中状态更新保留按钮和焦点\n原生面板异步就绪，最后一次选择生效\n返回原生分类恢复受控搜索，取消旧切换，同分区重选可恢复';
+    } catch (error) { result.textContent='FAIL: '+error.message; console.error(error); }
+};
+stage.addEventListener('pointerdown', event => {
+    const button=event.target.closest('[data-mooncake-warehouse-section-id]');
+    if (!button || !document.getElementById('update-on-press').checked) return;
+    setTimeout(() => {
+        navigationCount++;
+        mooncakeWarehouseRender();
+        result.dataset.heldButtonRetained=String(button.isConnected);
+    },80);
+});
 mooncakeWarehouseEnsureStyles(); mount();
 </script></html>`;
 

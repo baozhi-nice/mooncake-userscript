@@ -5,7 +5,7 @@ import vm from 'node:vm';
 const source = await readFile(new URL('../src/mooncake.js', import.meta.url), 'utf8');
 const functions = ['mooncakeCollectionValues', 'mooncakeInventoryCharacterItems',
     'mooncakeWarehouseNormalizeItemHrid', 'mooncakeWarehouseNormalizeLevel',
-    'mooncakeWarehouseIdentityKey', 'mooncakeWarehouseGetQueuePreviewRecords'];
+    'mooncakeWarehouseIdentityKey', 'mooncakeWarehouseQueueInventoryPrefix', 'mooncakeWarehouseGetQueuePreviewRecords'];
 const context = vm.createContext({Map, Set, characterInventoryItems:[]});
 for (const name of functions) {
     const start = source.indexOf(`    function ${name}(`);
@@ -32,6 +32,12 @@ assert.equal(records[0].item,hat, 'retain the complete native item including has
 assert.equal(records[1].item,mirror);
 assert.equal(records[2].item,cloth, 'ignore items outside the inventory');
 assert(records.every(record => record.available));
+const nativeMap = new Map([hat, cloth, mirror].map(entry => {
+    const native = { ...entry, hash: `42::${entry.hash}` };
+    return [native.hash, native];
+}));
+assert.deepEqual(Array.from(collect(section, nativeMap, nativeMap, 42), record => record.item.hash),
+    [hat, mirror, cloth].map(entry => `42::${entry.hash}`), 'match all queue identities directly in the canonical game Map');
 
 const upgraded = item('/items/hat',4);
 const next = collect({...section, sourceQueue:{...section.sourceQueue, equipment:[{...equipment, enhancementLevel:4}]}},[upgraded,cloth,mirror]);

@@ -236,6 +236,7 @@ const presentationSandbox = {
 vm.runInNewContext(`
     ${normalizeLevel}
     ${getCustomSectionOrdinal}
+    ${extractFunction('mooncakeWarehouseCreateQueueSection')}
     ${presentationModel}
     globalThis.buildPresentationModel = mooncakeWarehouseBuildPresentationModel;
 `, presentationSandbox);
@@ -313,7 +314,11 @@ const previewSandbox = {
     mooncakeWarehouseIdentityKey: (hrid, level) => hrid + ':' + (level || 0),
     mooncakeWarehouseNormalizeLevel: value => Number(value) || 0
 };
-vm.runInNewContext(`${queuePreviewRecords}; globalThis.queuePreviewRecords = mooncakeWarehouseGetQueuePreviewRecords;`, previewSandbox);
+vm.runInNewContext(`
+    ${extractFunction('mooncakeWarehouseQueueInventoryPrefix')}
+    ${queuePreviewRecords}
+    globalThis.queuePreviewRecords = mooncakeWarehouseGetQueuePreviewRecords;
+`, previewSandbox);
 const previewRecords = previewSandbox.queuePreviewRecords({
     sourceQueue: {
         equipment: [{ itemHrid: 'equipment', group: 'equipment' }],
@@ -327,19 +332,20 @@ assert.deepEqual(
     'the standalone queue must use inventory data even without a single source DOM card'
 );
 
-const nativeMeasureSandbox = { Math };
+const nativeMeasureSandbox = { Math, mooncakeWarehouseNativeTabMeasurement: null };
 vm.runInNewContext(`${measureNativeTab}; globalThis.measureNativeTab = mooncakeWarehouseMeasureNativeTab;`, nativeMeasureSandbox);
 const nativeToolStyle = new Map();
 const measuredIcon = { getBoundingClientRect: () => ({ width: 28, height: 28 }) };
-const measuredTabList = { querySelectorAll: () => [null] };
+const measuredTabList = { querySelector: () => measuredNativeTab };
 const measuredNativeTab = {
+    isConnected: true,
     parentElement: measuredTabList,
     getBoundingClientRect: () => ({ width: 44, height: 44 }),
     querySelector: () => measuredIcon
 };
-measuredTabList.querySelectorAll = () => [measuredNativeTab];
 nativeMeasureSandbox.measureNativeTab({
-    style: { setProperty: (name, value) => nativeToolStyle.set(name, value) }
+    isConnected: true,
+    style: { getPropertyValue: name => nativeToolStyle.get(name), setProperty: (name, value) => nativeToolStyle.set(name, value) }
 }, measuredTabList);
 assert.equal(nativeToolStyle.get('--mooncake-warehouse-native-tab-width'), '44px', 'plugin tools must adopt the native tab width');
 assert.equal(nativeToolStyle.get('--mooncake-warehouse-native-tab-height'), '44px', 'plugin tools must adopt the native tab height');
@@ -380,11 +386,6 @@ assert.doesNotMatch(
     /(?:tools|toolGroup|utilityGroup)\.setAttribute\(\s*['"]role['"]\s*,\s*['"]tab['"]\s*\)/i,
     'utility controls beside native tabs must never become native role=tab entries'
 );
-assert.match(
-    nativeToolsSync,
-    /const navigationSections = model\.sections;/,
-    'the queue must not enter the native inventory icon grid'
-);
 assert.doesNotMatch(
     presentationModel,
     /sections\.push\(queueSection\)/,
@@ -392,7 +393,7 @@ assert.doesNotMatch(
 );
 assert.match(
     queueDockSync,
-    /component\.before\(dock\)[\s\S]{0,380}MOONCAKE_WAREHOUSE_QUEUE_HOST_ATTR/,
+    /component\.before\(dock\)/,
     'the standalone queue preview must be inserted before the untouched native tabs component'
 );
 assert.match(

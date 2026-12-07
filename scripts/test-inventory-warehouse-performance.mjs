@@ -159,7 +159,12 @@ const signatureSandbox = {
     mooncakeInventoryCharacterItems: items => (items || []).filter(item =>
         item?.itemLocationHrid === '/item_locations/inventory' && Number(item.count) > 0
     ),
-    mooncakeWarehouseNormalizeItemHrid: value => String(value || '').startsWith('/items/') ? value : null,
+    MOONCAKE_WAREHOUSE_SECTION_MATERIALS: 'system:enhance-materials',
+    MOONCAKE_WAREHOUSE_SECTION_UNCLASSIFIED: 'system:unclassified',
+    mooncakeWarehouseEnsureState: () => ({ hiddenSections: { 'system:enhance-materials': true } }),
+    mooncakeWarehouseGetMembershipIndex: () => ({
+        exact: new Map(), all: new Map([['/items/test_blade', { categoryId: 'custom:weapons' }]])
+    }),
     mooncakeWarehouseIdentityKey: (itemHrid, level) => `${itemHrid}\u0001${Math.max(0, Math.trunc(Number(level) || 0))}`
 };
 vm.runInNewContext(`
@@ -176,14 +181,60 @@ assert.equal(
     firstSignature,
     'equivalent inventory records in a different source order must not trigger a warehouse render'
 );
-assert.notEqual(
+assert.equal(
     signatureSandbox.getInventoryStateSignature([
         signatureItems[0],
         { ...signatureItems[1], count: 21 }
     ]),
     firstSignature,
-    'a quantity change must invalidate the warehouse projection'
+    'an unrelated stock quantity must leave the warehouse projection unchanged'
 );
+assert.equal(signatureSandbox.getInventoryStateSignature([
+    { ...signatureItems[0], count: 2 }, signatureItems[1]
+]), firstSignature, 'quantity changes within one stack keep the same section count');
+assert.notEqual(signatureSandbox.getInventoryStateSignature([
+    { ...signatureItems[0], count: 0 }, signatureItems[1]
+]), firstSignature, 'losing an assigned stack must invalidate the section count');
+
+const schedule = extractFunction('mooncakeScheduleWarehouseRender');
+let frameCallback, frameRequests = 0, layouts = 0, queueSyncs = 0;
+const renderSandbox = {
+    document: { hidden: false },
+    mooncakeIsEnhancementInventoryWarehouseEnabled: () => true,
+    mooncakeWarehouseSunnyConflictLatched: false,
+    mooncakeWarehousePendingVisibleRender: false,
+    mooncakeWarehouseRenderFrame: 0,
+    mooncakeWarehouseLayoutRequested: false,
+    mooncakeWarehouseGeometryDirty: false,
+    mooncakeWarehouseInventoryRoot: null,
+    mooncakeWarehouseInvalidateInventoryEntries() {},
+    mooncakeWarehouseObservedRoot: { isConnected: true },
+    mooncakeWarehouseObservedRootVisible: true,
+    mooncakeWarehouseGetQueuePlan: () => ({ actionCount: 1 }),
+    mooncakeWarehouseCreateQueueSection: queue => queue,
+    mooncakeWarehouseSyncQueueDock: () => queueSyncs++,
+    mooncakeWarehouseRender: () => layouts++,
+    console,
+    requestAnimationFrame(fn) { frameCallback = fn; return ++frameRequests; },
+    cancelAnimationFrame() { frameCallback = null; }
+};
+vm.createContext(renderSandbox);
+vm.runInContext(schedule, renderSandbox);
+renderSandbox.mooncakeScheduleWarehouseRender('queue-result');
+renderSandbox.mooncakeScheduleWarehouseRender('native-inventory-props');
+assert.equal(frameRequests, 1, 'the result and native Inventory props share one scheduled frame');
+frameCallback();
+assert.deepEqual([queueSyncs, layouts], [1, 0], 'ordinary queue updates avoid warehouse layout');
+renderSandbox.mooncakeScheduleWarehouseRender('queue-result');
+renderSandbox.mooncakeScheduleWarehouseRender('queue-handoff');
+renderSandbox.mooncakeScheduleWarehouseRender('inventory-dom');
+assert.equal(frameRequests, 2, 'a native handoff does not reset the pending frame');
+frameCallback();
+assert.deepEqual([queueSyncs, layouts], [1, 1], 'the full layout takes precedence on the next frame');
+renderSandbox.document.hidden = true;
+renderSandbox.mooncakeScheduleWarehouseRender('queue-result');
+assert.equal(frameRequests, 2, 'hidden updates do not request a frame');
+assert.equal(renderSandbox.mooncakeWarehousePendingVisibleRender, true);
 
 const observeInventoryStructure = extractFunction('mooncakeWarehouseObserveInventoryStructure');
 const mutationSwitchesNativeTab = extractFunction('mooncakeWarehouseMutationSwitchesNativeTab');

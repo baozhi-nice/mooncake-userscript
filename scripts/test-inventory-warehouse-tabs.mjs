@@ -197,7 +197,7 @@ assert.equal(itemSandbox.getItemHrid(badgeOnly), null, 'a badge-only node must n
 
 assert.match(source, /mooncakeWarehouseSyncNativeSectionTools\(inventoryRoot, model\)/, 'presentation must render warehouse section controls in the native tab strip');
 assert.match(source, /const hidden = index > 0 \|\| !model\.placements\.has\(record\.key\)/, 'inactive tabs and favorite aliases must stay hidden');
-assert.match(source, /mooncakeWarehouseGetLayoutRoot\(inventoryRoot\)/, 'warehouse layout must mount inside the active native tab panel');
+assert.ok(source.includes('mooncakeWarehouseGetLayoutRoot(inventoryRoot, true)'), 'warehouse layout must wait for the first native tab panel');
 assert.match(source, /mooncakeWarehouseHasNativeInventoryFilter\(inventoryRoot\)/, 'filtered inventory must remain under native layout control');
 
 console.log('Inventory warehouse tab compatibility checks passed.');
