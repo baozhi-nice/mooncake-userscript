@@ -95,6 +95,96 @@ console.log('PASS complete resets, bounded dependency records and foreign snapsh
 console.log('PASS failed calculations restore dependency capture and recover conservatively');
 
 {
+    const { context: c, counts, pair } = createMarketDependencyHarness(candidate);
+    const item = '/items/equipment', market = c.getMarketData(), price = 1960e6;
+    vm.runInContext(candidate.functions.get('calcHourlyWageAndMetrics'), c);
+    c.mooncakeEvaluateEnhancementEconomics = data => data;
+    const quote = (level, includeRoutePair = true) =>
+        c.calcHourlyWageAndMetrics(item, level, market, price, { includeRoutePair });
+    const simulate = c.Enhancelate;
+    c.Enhancelate = (...args) => {
+        if (args[2] === 7) throw new Error('incomplete protection estimates');
+        return simulate(...args);
+    };
+    assert.equal(quote(12), null, 'a failed traditional estimate must not cache a partial result');
+    c.Enhancelate = simulate;
+    assert(quote(12)?.metrics, 'a retry after a transient failure must succeed');
+    for (const level of [12, 14]) {
+        for (const objective of ['hourly', 'standard', 'profit']) {
+            c.objective = objective;
+            const computed = quote(level);
+            const selections = counts.routeSelections;
+            assert.deepEqual(copy(quote(level)), copy(computed));
+            assert.equal(counts.routeSelections, selections, 'a repeated quote must not select the route again');
+            assert.equal(computed.routePair.selectedObjective, objective);
+            assert.deepEqual(copy({ ...computed.metrics, routePair: null }), copy(quote(level, false).metrics));
+            const override = { ...computed.metrics, totalCost: 1 };
+            const overridden = c.mooncakeResolveObjectiveRoutePair(item, level, market, price, override);
+            assert.equal(overridden.selected.totalCost, 1);
+            assert.deepEqual(copy(pair(item, level, price)), copy(computed.routePair), 'an explicit route must not pollute the default comparison');
+        }
+    }
+}
+console.log('PASS reusable market quotes match standalone metrics, support overrides and recover from partial simulations');
+
+{
+    const { context: c, pair } = createMarketDependencyHarness(candidate);
+    const simulate = c.Enhancelate;
+    for (const [item, level, exact] of [
+        ['/items/equipment_refined', 12, false],
+        ['/items/equipment', 14, true],
+        ['/items/equipment_refined', 14, true]
+    ]) {
+        c.mooncakeClearEnhancementRouteCache();
+        let failed = false;
+        c.Enhancelate = (...args) => {
+            if (!failed && args[2] === 7 && !!args[5] === exact) {
+                failed = true;
+                throw new Error('one failed simulation');
+            }
+            return simulate(...args);
+        };
+        assert.equal(pair(item, level), null, 'do not quote partial protection or approximate mirror plans');
+        assert(failed);
+        c.Enhancelate = simulate;
+        const retry = pair(item, level);
+        assert(retry?.selected);
+        if (level === 12) assert.equal(retry.selected.protectAt, 7);
+        c.mooncakeClearEnhancementRouteCache();
+        assert.deepEqual(copy(retry), copy(pair(item, level)), 'a retry must match a complete recalculation');
+    }
+}
+console.log('PASS refined and mirror routes recover without a cache reset after a single failed protection estimate');
+
+{
+    // Separate game tabs own separate runtime state, even for the same item.
+    const tab = createMarketDependencyHarness(candidate), otherTab = createMarketDependencyHarness(candidate);
+    const c = tab.context, equipment = '/items/equipment';
+    c.mooncakeGetEnhancementStandardHourlyWage = () => c.config.preferences.enhancementStandardHourlyM * 1e6;
+    const quote = (h, item = equipment) => copy(h.pair(item, 12));
+    const original = quote(tab);
+    assert.deepEqual(quote(otherTab), original);
+    assert.notDeepEqual(quote(tab, '/items/equipment_refined'), original);
+    assert.deepEqual(quote(tab), original);
+    const speed = c.player.enhancers_top_speed;
+    c.player.enhancers_top_speed = speed + 5;
+    assert.notEqual(quote(tab).selected.totalTimeHours, original.selected.totalTimeHours);
+    c.player.enhancers_top_speed = speed;
+    c.config.preferences.enhancementStandardHourlyM = 45;
+    assert.equal(quote(tab).selected.standardHourlyWage, 45e6);
+    c.config.preferences.enhancementStandardHourlyM = 12;
+    assert.deepEqual(quote(tab), original);
+    tab.update('/items/protection_b', 500);
+    assert.notEqual(quote(tab).selected.totalCost, original.selected.totalCost);
+    assert.deepEqual(quote(otherTab), original, 'a tab-local price should stay local');
+    c.marketDataCache = copy(otherTab.context.marketDataCache);
+    vm.runInContext(candidate.functions.get('mooncakeRefreshExternalMarketPricingSurfaces'), c);
+    c.mooncakeRefreshExternalMarketPricingSurfaces();
+    assert.deepEqual(quote(tab), original, 'a replacement market must discard previous cached quotes');
+}
+console.log('PASS equipment, speed, hourly profile, tab-local protection and full market replacements refresh quotes');
+
+{
     const { context: c, pair } = createMarketDependencyHarness(candidate);
     pair();
     let scheduled = 0;

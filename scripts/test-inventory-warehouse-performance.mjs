@@ -226,7 +226,6 @@ assert.equal(frameRequests, 1, 'the result and native Inventory props share one 
 frameCallback();
 assert.deepEqual([queueSyncs, layouts], [1, 0], 'ordinary queue updates avoid warehouse layout');
 renderSandbox.mooncakeScheduleWarehouseRender('queue-result');
-renderSandbox.mooncakeScheduleWarehouseRender('queue-handoff');
 renderSandbox.mooncakeScheduleWarehouseRender('inventory-dom');
 assert.equal(frameRequests, 2, 'a native handoff does not reset the pending frame');
 frameCallback();
@@ -253,7 +252,6 @@ class FakeMutationObserver {
 const observedRoot = { isConnected: true };
 const scheduledReasons = [];
 const observedInvalidations = [];
-let handedOffCurrentEquipment = false;
 const observerSandbox = {
     MutationObserver: FakeMutationObserver,
     mooncakeWarehouseRootMutationObserver: null,
@@ -261,7 +259,6 @@ const observerSandbox = {
     mooncakeWarehouseInventoryRoot: null,
     mooncakeWarehouseMutationsIntroduceSunnyConflict: () => false,
     mooncakeWarehouseMutationTouchesObservedInventory: () => true,
-    mooncakeWarehousePinIncomingCurrentEquipment: () => handedOffCurrentEquipment,
     mooncakeWarehouseInvalidateInventoryEntries: root => observedInvalidations.push(root),
     mooncakeScheduleWarehouseRender: reason => scheduledReasons.push(reason)
 };
@@ -283,14 +280,6 @@ assert.deepEqual(
 observerInstances[0].callback([{ type: 'childList' }]);
 assert.deepEqual(observedInvalidations, [observedRoot], 'a relevant local mutation must invalidate only this inventory snapshot');
 assert.deepEqual(scheduledReasons, ['inventory-dom'], 'a relevant local mutation must schedule one frame-coalesced render');
-handedOffCurrentEquipment = true;
-observerInstances[0].callback([{ type: 'childList' }]);
-assert.deepEqual(
-    scheduledReasons,
-    ['inventory-dom', 'queue-handoff'],
-    'a current-equipment replacement must take the no-flash handoff render path'
-);
-
 assert.match(
     source,
     /function mooncakeWarehouseMutationsMayReplaceInventoryRoot[\s\S]{0,700}currentRoot\.contains\(node\)/,

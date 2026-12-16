@@ -2,7 +2,13 @@
 
 用于 Milky Way Idle 的 Tampermonkey 用户脚本。公开发布文件是 `dist/mooncake.user.js`；Greasy Fork 从该文件同步版本。
 
+实装按游戏发给强化行动的公会速度加成计算节奏神龛。在「装装糕手」中可选跟随游戏、0 级关闭或手动等级，每级加速 0.5%。「已读取装备信息」显示实际计入的等级、加成与来源。社区强化增益单独设置。运行 `pnpm test:guild-shrine` 可核对增益变化、角色切换及强化耗时和工时费。
+
 ## 本地开发
+
+运行 `node scripts/benchmark-navigation-warehouse.mjs --baseline=624a444 --benchmark` 可对照 1.6.265 的配方跳转和背包分区结果。脚本检查物品顺序、重复物品、隐藏分区、折叠计数和图标位置，再交替测量七轮取中位数。配方计时包含查找和生成跳转目标，索引已建立。背包计时覆盖分区和布局计算。两项均不含网络或浏览器绘制。
+
+运行 `node scripts/benchmark-market-pricing.mjs --baseline=624a444 --metrics` 可对照不同报价和路线。运行 `node scripts/test-document-mutation-scheduling.mjs --serve --benchmark`，在浏览器打开命令输出的本机地址并运行检查，可对照不同规模的页面变化。
 
 1. 安装 Node.js 20 或更新版本。
 2. 运行 `corepack pnpm install`。
@@ -14,8 +20,8 @@
 
 背包相关检查可运行 `pnpm test:warehouse-native-queue`、`pnpm test:warehouse-queue`、`pnpm test:warehouse-tabs`、`pnpm test:warehouse-performance` 和 `pnpm test:warehouse-relayout`。
 性能调度检查运行 `pnpm test:performance-scheduling`：验证相同强化参数的并发预热共享、部分重叠任务、超时和 Worker 失败后的回退，以及计算数值不变；同时检查挂牌页面变化的合并判断、隐藏时暂停显示任务和恢复时使用最新数据。后台 WebSocket、交易记录与行情缓存继续更新。
-强化概率缓存检查运行 `pnpm test:enhancement-cache`：使用与用户脚本相同版本的 mathjs，对照 1.6.259 的普通／精确等级和起始等级计算，并以解析公式验证修正后的精确 +1 标量情形。验证总技能变化及速度变化复用概率结果、有效概率参数隔离、完整重置和缓存容量。角色参数或虚拟配置变化仍刷新耗时、成本和路线；客户端静态数据替换保留完整清理。
-固定数据计算基线运行 `pnpm benchmark:enhancement-cache --baseline=4f73d9a`；可用 `--output=<JSON 路径>` 保存三轮对照结果。它统计实际矩阵求解与总技能读取次数，并比较所有数值；测量不包含游戏 DOM、网络或真实 Worker 调度，耗时只能用于该计算场景，不能当作整页 CPU 或帧率改善比例。mathjs 仅作为开发测试依赖，发布脚本继续使用现有 `@require`。
+运行 `pnpm test:enhancement-cache`，逐项核对 1.6.265 的普通强化、精确等级、不同起始等级和所有保护等级结果。另用解析公式验证精确 +1，并检查角色属性、价格、速度和缓存上限。
+运行 `pnpm benchmark:enhancement-cache --baseline=624a444` 比较三轮固定数据的求解次数、总技能读取次数和耗时。可加 `--output=<JSON 路径>` 保存结果。该测试只测计算逻辑，旧版对照用的 mathjs 由开发依赖提供。
 
 行情依赖检查运行 `pnpm test:market-pricing-dependencies`，对照已发布版本完整失效后的计算结果，覆盖三种路线目标、递归制作、备用保护材料、镜子、精炼、缺报价恢复、缓存回收和扣扣目标筛选。单物品行情只失效依赖该报价的成本与路线；未建立完整依赖时保守刷新，公开行情整体替换和配置变化仍完整刷新。连续局部刷新合并影响物品，订单时长继续独立刷新。依赖记录限 256 个，路线和成本缓存保留各自容量上限。
 
@@ -25,9 +31,9 @@
 
 页面分派检查运行 `pnpm test:document-scheduling --serve`。共享观察器复用同批 DOM 变化的分类，市场模块在批内共享根节点发现；直接用户操作和后续帧重新读取当前 DOM。未知模块保留原通知，导航、设置面板、嵌套市场及移除事件仍通知相关入口。仓库和保护助手继续保留必要的局部兼容判断。
 
-冷计算检查运行 `pnpm test:probability-queue` 和 `pnpm test:probability-consumers`，验证共享任务、交互优先、公平处理历史任务、非零起始等级、Worker 错误回退、缓存回收及旧界面结果丢弃。Worker 每批最多八个任务；不可用时每轮最多一次主线程求解。隐藏页面暂停尚未分派的任务。聊天、掉落、合并分析、挂牌弹窗和强化参考等待预热后读取最新上下文；简单 +12 挂牌准备十一项普通任务。精确 +1 的 mathjs 标量行按数组归一化，保持既有精确模型并修复旧近似回退。
+运行 `pnpm test:probability-queue` 和 `pnpm test:probability-consumers` 检查共享预热、交互优先、历史任务调度、错误恢复、缓存回收和过期结果丢弃。主线程和 Worker 共用求解器，普通与精确等级可共享一次求解。Worker 每批最多八项。回退时每轮最多求解一次，使用 MessageChannel 或定时器让出主线程。页面隐藏时暂停尚未分派的任务。
 
-真实浏览器计算对照运行 `pnpm test:probability-browser`，比较相同数据的同步参考、真实 Worker 和不可用回退，并核对数值。它展示主线程求解、≥50ms 长任务和定时器间隔；回退延长总等待以分散工作，这些固定样本指标不代表整页游戏 CPU 或帧率。
+运行 `pnpm test:probability-browser`，在浏览器中比较同步计算、真实 Worker 和不可用回退，核对计算结果、主线程求解次数、长任务和定时器间隔。测试覆盖两种物品等级、+1 至 +20，耗时包含异步调度等待。加 `--baseline=624a444` 可复测 1.6.265。
 浏览器交互检查使用 `pnpm test:warehouse-scroll <游戏官方 main.*.chunk.js 的本地路径>`，打开输出的本地地址，运行布局和队列交互检查。该页面提取官方物品组件，使用测试数据和操作回调，不连接游戏账号。React 开发依赖仅用于此测试页面，发布脚本复用游戏已加载的组件和渲染器。
 
 库存空格回归检查使用 `pnpm test:warehouse-visibility <游戏官方 main.*.chunk.js 的本地路径>`，覆盖连续强化、库存排序、分区归属与恢复原生布局；加 `--baseline=HEAD` 可与已提交版本对照。

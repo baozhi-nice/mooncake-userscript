@@ -61,6 +61,7 @@ const sandbox = {
     mooncakeReadRankingMultiSelect: () => [95],
     mooncakeReadRankingSingleSelect: () => 10,
     getMarketData: () => market,
+    getPlayerEnhanceParams: () => ({ guild_shrine_speed_bonus: 0 }),
     mooncakeGetEnhanceableEquipmentHrids: () => examples.map(row => row.itemHrid),
     mooncakeFilterEquipmentHridsByName: rows => rows,
     getItemName: hrid => items.get(hrid).name,
@@ -113,3 +114,15 @@ for (const format of [sandbox.api.hourly, sandbox.api.profit]) {
     assert.doesNotMatch(format(0), />-<\/span>$/, 'a real zero must remain a valid value');
 }
 console.log('PASS: rendered scanner order, negative/zero/missing metrics, saved sort and refresh.');
+
+let shrineBonus = 0;
+let starts = 0;
+const calculate = sandbox.calcHourlyWageAndMetrics;
+sandbox.getPlayerEnhanceParams = () => ({ guild_shrine_speed_bonus: shrineBonus });
+sandbox.calcHourlyWageAndMetrics = (...args) => {
+    if (args[0] === examples[0].itemHrid && args[3] === examples[0].ask) starts++;
+    return calculate(...args);
+};
+sandbox.setTimeout = callback => setTimeout(() => { shrineBonus = 2.5; callback(); }, 0);
+await sandbox.api.run();
+assert.equal(starts, 2, 'a guild buff change mid-scan recomputes earlier rows once');

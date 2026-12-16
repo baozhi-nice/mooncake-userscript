@@ -34,7 +34,8 @@ export function createProbabilityHarness(version, options = {}) {
         if (!post) return false;
         post.delivered = true;
         const runner = vm.createContext({ self: { postMessage: data => post.worker.onmessage({ data }) } });
-        vm.runInContext(version.functions.get('enhancelateWorkerMain') + '\nenhancelateWorkerMain();', runner);
+        const source = version.functions.get('mooncakeSolveEnhancement') || '';
+        vm.runInContext('(' + version.functions.get('enhancelateWorkerMain') + ')(' + source + ');', runner);
         runner.self.onmessage({ data: post });
         return true;
     }

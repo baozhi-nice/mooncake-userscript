@@ -87,6 +87,7 @@ current.feed({ type: 'market_listings_updated', endCharacterItems: [inventory('/
 assert.equal(current.state().inventory.find(item => item.itemHrid === '/items/milk').count, 12);
 const filterConstants = source.source.slice(source.source.indexOf('    const BLT_WS_MESSAGE_TYPES ='), source.source.indexOf('    const BLT_WS_MARKET_ITEM_HRID_PATTERN ='));
 vm.runInContext(filterConstants + '\n' + source.functions.get('shouldParseBltWsMessage'), current.context);
+assert(current.context.shouldParseBltWsMessage(JSON.stringify({ type: 'guild_buffs_updated' })));
 assert(current.context.shouldParseBltWsMessage(JSON.stringify({ type: 'loot_opened', endCharacterItems: [] })));
 assert(!current.context.shouldParseBltWsMessage(JSON.stringify({ type: 'chat_message', text: 'hello' })));
 console.log('PASS trade and other native end-item/skill deltas stay current without parsing unrelated chat');

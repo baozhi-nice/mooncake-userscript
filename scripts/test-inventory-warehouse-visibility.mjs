@@ -19,7 +19,7 @@ const extract = name => {
     return source.slice(start, source.indexOf('\n    function ', start + 1));
 };
 const functions = [
-    'mooncakeWarehouseBuildProjection', 'mooncakeWarehouseBuildPresentationModel',
+    'mooncakeWarehouseBuildProjection', 'mooncakeWarehouseOrderSections', 'mooncakeWarehouseBuildPresentationModel',
     'mooncakeWarehouseGetUnavailableSectionCount', 'mooncakeWarehouseCompareSort',
     'mooncakeWarehouseApplyPinnedNodes', 'mooncakeWarehouseRestorePinnedNode',
     'mooncakeWarehouseSnapshotInlineStyles', 'mooncakeWarehouseRestoreInlineStyles',
@@ -141,7 +141,8 @@ document.getElementById('run').onclick=async()=>{
         check(getComputedStyle(hidden).position==='relative','未恢复库存排序的定位');
         checks.push('恢复原生库存后显示与定位正常');
         const collapsed=mooncakeWarehouseBuildProjection([]);
-        check(mooncakeWarehouseGetUnavailableSectionCount('custom',[],collapsed)===1,'折叠分类中的强化装备被漏计');
+        const unavailable = collapsed.unavailableBySection?.get('custom') ?? mooncakeWarehouseGetUnavailableSectionCount('custom',[],collapsed);
+        check(unavailable===1,'折叠分类中的强化装备被漏计');
         checks.push('折叠分类保留强化装备计数');
         result.textContent='PASS '+checks.length+' 项\n'+checks.join('\n');result.dataset.status='pass';
     }catch(error){result.textContent='FAIL '+error.message+'\n'+checks.join('\n');result.dataset.status='fail';}

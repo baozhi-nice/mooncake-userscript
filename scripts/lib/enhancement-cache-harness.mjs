@@ -93,6 +93,13 @@ export function createEnhancementHarness(version) {
     ];
     names.push(...marketPricingFunctionNames.filter(name => version.functions.has(name)));
     names.push(...probabilityTaskFunctionNames.filter(name => version.functions.has(name)));
+    if (version.functions.has('mooncakeSolveEnhancement')) {
+        const solve = vm.runInContext('(' + version.functions.get('mooncakeSolveEnhancement') + ')', context);
+        context.mooncakeSolveEnhancement = (...args) => {
+            counts.inversions++;
+            return solve(...args);
+        };
+    }
     vm.runInContext(names.map(name => {
         assert(version.functions.has(name), `Missing ${name} in ${version.label}`);
         return version.functions.get(name);

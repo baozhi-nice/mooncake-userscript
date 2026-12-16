@@ -5,8 +5,8 @@ const baseline = await readEnhancementSource('4f73d9a');
 const candidate = await readEnhancementSource();
 const checked = [];
 
-// Compare actual main-thread mathjs calculations, including nonzero starts and
-// exact-level components, to the released implementation using identical data.
+// Compare the numeric solver, including nonzero starts and exact-level
+// components, with released mathjs calculations using identical data.
 {
     const old = createEnhancementHarness(baseline).context;
     const now = createEnhancementHarness(candidate).context;
@@ -49,6 +49,40 @@ const checked = [];
         }
     }
     checked.push(`${cases - scalarCases} ordinary/exact/start-level cases exactly match 1.6.259; ${scalarCases} corrected scalar exact +1 cases match the analytic result`);
+}
+
+// The specialized elimination omits discarded rows and uses a separate 2×2
+// formula. Check all target/protection combinations, including the +20 cap.
+{
+    const old = createEnhancementHarness(await readEnhancementSource('624a444')).context;
+    const current = createEnhancementHarness(candidate).context;
+    const profiles = [
+        baseParameters,
+        { ...baseParameters, tea_blessed: false },
+        { ...baseParameters, enhancing_level: 1, enhancer_bonus: 0, laboratory_level: 0,
+            drink_concentration_bonus: 0, tea_ultra_enhancing: false, champion_achievement: false },
+        { ...baseParameters, enhancing_level: 200, enhancer_bonus: 12, tea_enhancing: true,
+            tea_super_enhancing: true, laboratory_level: 12, drink_concentration_bonus: 20 }
+    ];
+    let cases = 0;
+    const compare = (method, ...args) => {
+        const expected = old[method]('/items/example_200', ...args);
+        const actual = current[method]('/items/example_200', ...args);
+        assert.deepEqual({ ...actual }, { ...expected }, method + ' ' + JSON.stringify(args));
+        cases++;
+    };
+    for (const profile of profiles) {
+        old.player = current.player = profile;
+        for (let target = 1; target <= 20; target++) {
+            for (let protect = 1; protect <= target; protect++) {
+                for (const start of new Set([0, Math.floor(target / 2), target - 1])) {
+                    compare('Enhancelate', target, protect, null, start);
+                }
+                compare('mooncakeEnhancelateExactLevel', target, protect);
+            }
+        }
+    }
+    checked.push(`${cases} results strictly match 1.6.265 across all targets and protection levels`);
 }
 
 // An unrelated skill-level change must preserve ordinary, exact and risk data.

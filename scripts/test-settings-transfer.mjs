@@ -28,6 +28,8 @@ const supportCode = [
     block('    const MOONCAKE_WAREHOUSE_STORAGE_PREFIX =', '    const MOONCAKE_WAREHOUSE_STYLE_PROPS'),
     block('    const MOONCAKE_LAZY_ENHANCEMENT_SHORTCUT_LIMIT =', '    const MOONCAKE_LAZY_ENHANCEMENT_EXTERNAL_CONTROLS_SELECTOR'),
     storageConstants,
+    'function mooncakeGetGuildShrineMaxLevel() { return 20; }',
+    extract('mooncakeNormalizeGuildShrineLevel'),
     ...['mooncakeWarehouseStorageKey', 'mooncakeWarehouseDefaultState', 'mooncakeWarehouseNormalizeState',
         'mooncakeWarehouseNormalizeItemHrid', 'mooncakeWarehouseNormalizeLevel', 'mooncakeWarehouseNormalizeCategoryIcon',
         'mooncakeNormalizeEnhanceItemHrid', 'mooncakeNormalizeLazyEnhancementPreset', 'mooncakeCloneLazyEnhancementShortcutDefaults'].map(extract)
@@ -55,8 +57,8 @@ function device(entries = [], characterId = '11') {
         parse: text => context.mooncakeParseSettingsBackup(text), apply: data => context.mooncakeApplySettingsBackup(data) };
 }
 const customConfig = {
-    virtual: { enabled: true, community_enhancing_speed_level: 12 },
-    virtualProfiles: [{ id: 'my-profile', name: '自用强化', values: { enabled: true, enhancing_level: 160 } }],
+    virtual: { enabled: true, community_enhancing_speed_level: 12, guild_shrine_speed_level: 5 },
+    virtualProfiles: [{ id: 'my-profile', name: '自用强化', values: { enabled: true, enhancing_level: 160, guild_shrine_speed_level: 0 } }],
     virtualRivals: ['custom:my-profile'],
     ui: { fabVisible: false },
     preferences: { enhancementRouteObjective: 'standardHourly', enhancementStandardHourlyM: 12, marketLevelJumpSequence: '0,7,10,12',
@@ -91,6 +93,8 @@ const restored = JSON.parse(destination.storage.getItem(configKey));
 assert.deepEqual(restored, JSON.parse(serialized).config, 'settings replace, rather than merge with, the destination');
 assert.equal(restored.preferences.enhancementStandardHourlyM, 12);
 assert.equal(restored.features.marketHourlyWage, false);
+assert.equal(restored.virtual.guild_shrine_speed_level, 5);
+assert.equal(restored.virtualProfiles[0].values.guild_shrine_speed_level, 0);
 assert.equal(destination.storage.getItem('Mooncake_protectionAssistant_enabled_v1'), '0');
 assert.equal(destination.storage.getItem('Mooncake_marketHistory_card_enabled_v1'), null, 'unset source preferences reset destination overrides');
 assert.equal(destination.storage.getItem(warehousePrefix + '22'), otherPartitions);
@@ -103,12 +107,24 @@ assert.equal(JSON.parse(JSON.stringify(destination.backup())).config.virtualProf
 console.log('PASS: two-device round trip; all settings, presets and matching-character partitions restored; unrelated data preserved.');
 
 const blank = device().backup();
+assert.equal(blank.config.virtual.guild_shrine_speed_level, 'system');
+const legacy = JSON.parse(serialized);
+delete legacy.config.virtual.guild_shrine_speed_level;
+delete legacy.config.virtualProfiles[0].values.guild_shrine_speed_level;
+const upgraded = device([[configKey, JSON.stringify(customConfig)]]);
+upgraded.apply(upgraded.parse(JSON.stringify(legacy)));
+const reloaded = device([...upgraded.storage.values]).backup();
+assert.equal(reloaded.config.virtual.guild_shrine_speed_level, 'system', 'an old backup clears earlier fixed overrides');
 assert.deepEqual(JSON.parse(JSON.stringify(blank.warehouses['11'])).categories, [], 'default current-character partitions are portable too');
 assert.notEqual(blank.warehouses['11'].sectionCollapsed['system:current-queue'], true, 'old or empty settings leave the queue expanded');
 const beforeInvalid = [...destination.storage.values];
 const invalid = [
     'not JSON', '[]', '{}', JSON.stringify({ ...backup, version: 2 }),
     JSON.stringify({ ...backup, config: { ...backup.config, virtual: [] } }),
+    ...[-1, 21, 0.5, '5', false, null].map(guild_shrine_speed_level => JSON.stringify({
+        ...backup, config: { ...backup.config, virtual: { ...backup.config.virtual, guild_shrine_speed_level } }
+    })),
+    JSON.stringify({ ...backup, config: { ...backup.config, virtualProfiles: [{ id: 'bad', name: 'bad', values: { guild_shrine_speed_level: -1 } }] } }),
     JSON.stringify({ ...backup, config: { ...backup.config, features: { marketHourlyWage: 'false' } } }),
     JSON.stringify({ ...backup, config: { ...backup.config, preferences: { marketHistoryMobileColumns: [] } } }),
     JSON.stringify({ ...backup, config: { ...backup.config, lazyEnhancementShortcuts: { target: '12' } } }),

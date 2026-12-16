@@ -138,8 +138,6 @@ window.webpackJsonprpg_web.push = function([chunks, modules]) {
         factory(requireGame.c[key], requireGame.c[key].exports, requireGame);
     }
 };
-const mooncakeWarehouseDisconnectCurrentEquipmentObserver = () => {};
-const mooncakeWarehouseClearCurrentEquipmentLease = () => {};
 const mooncakeWarehouseResetInventoryEntries = () => {};
 let mooncakeWarehousePinnedNodes = new Set(), mooncakeWarehouseInventoryRoot = null;
 let mooncakeWarehouseRootStyleSnapshot, mooncakeWarehousePanel, mooncakeWarehousePanelSignature;

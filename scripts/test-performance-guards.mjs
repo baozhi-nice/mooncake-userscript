@@ -119,10 +119,40 @@ assert.match(
     /scheduleMarketplaceHourlyWageRefresh\(\{ force: true \}\);/,
     'user market controls must recheck a table that React reveals without child nodes'
 );
-assert.match(
-    source,
-    /scanRoots\.some\(parent => parent\.contains\(root\)\)/,
-    'nested enhancement-level mutation roots must be coalesced before selector scans'
-);
+// A descendant can be reported before or after its parent in one commit.
+// Count selector walks and comparisons instead of requiring one algorithm.
+{
+    const scans = [];
+    let comparisons = 0;
+    class Element {
+        constructor(parent = null) {
+            this.parentElement = parent;
+            this.firstElementChild = {};
+        }
+        matches() { return false; }
+        contains(node) {
+            comparisons++;
+            for (let current = node; current; current = current.parentElement) {
+                if (current === this) return true;
+            }
+            return false;
+        }
+    }
+    const roots = Array.from({ length: 200 }, () => new Element());
+    const child = new Element(new Element(roots[0]));
+    const sandbox = {
+        Element, MOONCAKE_ENHANCEMENT_LEVEL_SELECTOR: '.level',
+        mooncakeIsEnhancementLevelStyleEnabled: () => true,
+        mooncakeQueueEnhancementLevelStyleRoot: node => scans.push(node),
+        mooncakeScheduleEnhancementLevelStyleFlush() {}
+    };
+    const handle = vm.runInNewContext('(' + extractFunction('mooncakeHandleEnhancementLevelStyleMutations') + ')', sandbox);
+    for (const addedNodes of [[child, ...roots, roots[0]], [...roots, child, roots[0]]]) {
+        scans.length = comparisons = 0;
+        handle([{ target: new Element(), addedNodes }]);
+        assert.deepEqual(scans, roots, 'scan each outermost enhancement root exactly once');
+        assert(comparisons <= roots.length * 2, 'sibling roots must not be compared pairwise');
+    }
+}
 
 console.log('Performance guard checks passed.');

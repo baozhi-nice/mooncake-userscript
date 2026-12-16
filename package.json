@@ -40,6 +40,7 @@
     "test:warehouse-visibility": "node scripts/test-inventory-warehouse-visibility.mjs",
     "test:loot-item-actions": "node scripts/test-loot-item-actions.mjs",
     "test:virtual-community-buff": "node scripts/test-virtual-community-buff.mjs",
+    "test:guild-shrine": "node scripts/test-guild-shrine-speed.mjs",
     "test:koukou-right-bid": "node scripts/test-koukou-right-bid.mjs",
     "test:nonnegative-hourly": "node scripts/test-nonnegative-hourly-inputs.mjs",
     "test:standard-hourly": "node scripts/test-standard-hourly-route.mjs",

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
 import { performance } from 'node:perf_hooks';
+import vm from 'node:vm';
 import { readEnhancementSource } from './lib/enhancement-cache-harness.mjs';
 import { createMarketDependencyHarness } from './lib/market-dependency-harness.mjs';
 
@@ -63,5 +64,40 @@ const report = {
     note: 'Synthetic production-function benchmark with fixed metadata and live quote payloads. Cold initialization and DOM/game rendering are excluded; elapsed times do not represent game FPS.',
     outputsEqual: true, rows
 };
+if (process.argv.includes('--metrics')) {
+    const harnesses = [baseline, current].map(version => {
+        const h = createMarketDependencyHarness(version);
+        vm.runInContext(version.functions.get('calcHourlyWageAndMetrics'), h.context);
+        h.context.mooncakeEvaluateEnhancementEconomics = () => ({});
+        return h;
+    });
+    const calls = 400, rounds = 5;
+    report.metrics = { calls, rounds, note: 'Orderbook pricing only. Color evaluation stubbed. No JSON serialization timed.', rows: [] };
+    for (const level of [12, 14]) {
+        for (const operation of ['pair', 'repeat', 'changing-price']) {
+            const times = [[], []];
+            for (let round = 0; round < rounds; round++) {
+                const sums = [];
+                for (const index of round % 2 ? [1, 0] : [0, 1]) {
+                    const h = harnesses[index], c = h.context;
+                    const read = i => operation === 'pair'
+                        ? h.pair(targets[0], level, 1960e6).selected.hourlyWage
+                        : c.calcHourlyWageAndMetrics(targets[0], level, c.getMarketData(),
+                            1960e6 + (operation === 'changing-price' ? i * 1e6 : 0)).hourlyWage;
+                    for (let i = 0; i < 10; i++) read(i);
+                    let sum = 0;
+                    const started = performance.now();
+                    for (let i = 0; i < calls; i++) sum += read(round * calls + i);
+                    times[index].push(performance.now() - started);
+                    sums[index] = sum;
+                }
+                assert(Number.isFinite(sums[0]));
+                assert.equal(sums[0], sums[1], `${operation} +${level}`);
+            }
+            const [baselineMs, currentMs] = times.map(values => Number(median(values).toFixed(2)));
+            report.metrics.rows.push({ level, operation, baselineMs, currentMs });
+        }
+    }
+}
 if (argument('output')) await writeFile(argument('output'), JSON.stringify(report, null, 2) + '\n');
 console.log(JSON.stringify(report, null, 2));

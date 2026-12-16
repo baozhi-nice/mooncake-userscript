@@ -118,6 +118,19 @@ assert.match(
     'wide settings must put the standard-hourly input below the route selector and pin base-cost controls in the upper-right two rows'
 );
 assert.match(source, /if \(!\(Number\(price\) > 0\) && selectionMode !== 'standard'\) return null;/, 'standard hourly must remain available without a final-item quote');
-assert.match(source, /mooncakeBuildMirrorRouteForObjective\(template, price, 'standard'/, 'mirror routes must use the same standard-hourly selection');
+const mirrorModes = [];
+sandbox.mooncakeGetEnhancementRouteSelectionMode = objective => objective;
+sandbox.mooncakeBuildMirrorRouteForObjective = (template, price, mode, options) => {
+    mirrorModes.push([mode, options.standardHourlyWage]);
+    return fasterMoreProtected;
+};
+vm.runInNewContext(extractFunction('mooncakeSelectEnhancementRoute'), sandbox);
+const withMirror = { traditionalRoutes: [slowerCheaper], mirrorTemplates: [{}] };
+const recommendation = sandbox.mooncakeSelectEnhancementRoute(withMirror, 4e9, 'standard', { standardHourlyWage: 170e6 });
+assert.equal(recommendation.protectAt, 2, 'the mirror route should win at the configured hourly value');
+assert.deepEqual(mirrorModes, [['standard', 170e6]], 'the configured hourly value must reach mirror selection');
+mirrorModes.length = 0;
+sandbox.mooncakeSelectEnhancementRoute(withMirror, 4e9, 'minCost');
+assert.deepEqual(mirrorModes, [['minCost', undefined]], 'minimum cost should not also build maximum-hourly mirror plans');
 
 console.log('Standard hourly route checks passed.');

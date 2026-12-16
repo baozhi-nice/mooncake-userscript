@@ -64,7 +64,7 @@ const normalizeItemHrid = extractFunction('mooncakeWarehouseNormalizeItemHrid');
 const normalizeLevel = extractFunction('mooncakeWarehouseNormalizeLevel');
 const normalizeCategoryIcon = extractFunction('mooncakeWarehouseNormalizeCategoryIcon');
 const normalizeState = extractFunction('mooncakeWarehouseNormalizeState');
-const getCustomSectionOrdinal = extractFunction('mooncakeWarehouseGetCustomSectionOrdinal');
+const orderSections = extractFunction('mooncakeWarehouseOrderSections');
 const stateSandbox = {
     Set,
     Object,
@@ -87,10 +87,14 @@ vm.runInNewContext(`
     ${normalizeLevel}
     ${normalizeCategoryIcon}
     ${normalizeState}
-    ${getCustomSectionOrdinal}
+    ${orderSections}
     globalThis.normalizeState = mooncakeWarehouseNormalizeState;
     globalThis.normalizeCategoryIcon = mooncakeWarehouseNormalizeCategoryIcon;
-    globalThis.getCustomSectionOrdinal = mooncakeWarehouseGetCustomSectionOrdinal;
+    const mooncakeWarehouseGetSectionIcon = section => section.iconKey;
+    globalThis.getCustomSectionOrdinal = (state, id) => {
+        const rows = new Map(state.categories.map(c => [c.id, { ...c, kind: 'custom' }]));
+        return mooncakeWarehouseOrderSections(state, rows).find(row => row.id === id)?.ordinal || 0;
+    };
 `, stateSandbox);
 
 assert.equal(
@@ -229,13 +233,12 @@ const presentationSandbox = {
     mooncakeWarehouseText: key => key,
     mooncakeWarehouseIdentityKey: (itemHrid, enhancementLevel) => `${itemHrid}\u0001${enhancementLevel || 0}`,
     getItemName: itemHrid => String(itemHrid).replace('/items/', ''),
-    mooncakeWarehouseGetUnavailableSectionCount: () => 0,
     mooncakeWarehouseGetSectionIcon: section => `icon:${section.id}`,
     mooncakeWarehouseGetPinnedLayoutSignature: () => 'pinned-layout'
 };
 vm.runInNewContext(`
     ${normalizeLevel}
-    ${getCustomSectionOrdinal}
+    ${orderSections}
     ${extractFunction('mooncakeWarehouseCreateQueueSection')}
     ${presentationModel}
     globalThis.buildPresentationModel = mooncakeWarehouseBuildPresentationModel;
@@ -249,7 +252,7 @@ const separatedQueueModel = presentationSandbox.buildPresentationModel({
         ['custom:first', []],
         ['custom:second', []]
     ]),
-    inventoryKeys: new Set(),
+    unavailableBySection: new Map(),
     candidates: new Map()
 }, {
     baseLeft: 0,
@@ -295,7 +298,7 @@ const queuedEquipment = {
 const activeQueueModel = presentationSandbox.buildPresentationModel({
     queue: { actionCount: 1, equipment: [queuedEquipment], protection: [], materials: [] },
     bySection: new Map([[QUEUE, [queuedEquipment]]]),
-    inventoryKeys: new Set(),
+    unavailableBySection: new Map(),
     candidates: new Map()
 }, {
     baseLeft: 0,
@@ -306,7 +309,7 @@ const activeQueueModel = presentationSandbox.buildPresentationModel({
     signature: 'active-queue-relayout-test'
 });
 assert.equal(activeQueueModel.activeSectionId, null, 'the queue must never replace the native inventory panel');
-assert.equal(activeQueueModel.queueHeader, null, 'the standalone queue preview must not render an in-panel heading');
+assert.equal('queueHeader' in activeQueueModel, false, 'the standalone queue preview must not render an in-panel heading');
 assert.equal(activeQueueModel.placements.size, 0, 'queue cards must not be pinned into the native inventory layout');
 
 const previewSandbox = {
@@ -454,7 +457,7 @@ assert.match(
 );
 assert.match(
     source,
-    /entry\.ordinal = mooncakeWarehouseGetCustomSectionOrdinal\(state, entry\.id\);[\s\S]{0,240}entry\.icon = mooncakeWarehouseGetSectionIcon\(entry\.category, entry\.ordinal\);/,
+    /const orderedRows = mooncakeWarehouseOrderSections\(state, sections\)/,
     'manager rows must derive the visible custom number and icon from the same stable section order'
 );
 assert.match(
@@ -467,5 +470,75 @@ assert.match(
     /const materialRelationCount = state\.hiddenSections\[MOONCAKE_WAREHOUSE_SECTION_MATERIALS\] === true[\s\S]{0,100}: mooncakeWarehouseBuildMaterialRelations\(\)\.size;/,
     'opening the manager must not build hidden enhancement-material relations'
 );
+
+// A new drop, depletion or enhancement change invalidates the native DOM
+// snapshot. On the ordinary All tab only the toolbar and queue need updates.
+{
+    const root = { isConnected: true };
+    const state = { ...presentationState, activeSectionId: null };
+    const stack = { itemHrid: '/items/ore', enhancementLevel: 0, count: 8, itemLocationHrid: '/item_locations/inventory' };
+    let scans = 0, restores = 0, dock, toolbar, selected = null;
+    const view = {
+        ...presentationSandbox, document: { hidden: false }, console: { warn: (_, error) => { throw error; } },
+        MOONCAKE_WAREHOUSE_SECTION_UNCLASSIFIED: UNCLASSIFIED,
+        mooncakeWarehouseEnsureState: () => state,
+        mooncakeIsEnhancementInventoryWarehouseEnabled: () => true,
+        mooncakeWarehouseHasSunnyConflict: () => false,
+        mooncakeWarehouseFindInventoryRoot: () => root,
+        mooncakeWarehouseObserveInventoryRoot: () => {},
+        mooncakeWarehouseSyncInventoryScroll: () => {},
+        mooncakeWarehouseIsNativeAllItemsTab: () => true,
+        mooncakeWarehouseHasNativeInventoryFilter: () => false,
+        mooncakeWarehouseGetLayoutRoot: () => root,
+        mooncakeWarehouseAdvanceSectionSelection: (_, layout) => {
+            if (selected && layout) state.activeSectionId = selected;
+            selected = null;
+        },
+        mooncakeWarehouseInventoryRoot: null, mooncakeWarehousePanel: null, mooncakeWarehousePinnedNodes: new Set(),
+        mooncakeWarehouseLayoutMetrics: null, mooncakeWarehouseSnapshotInlineStyles: () => ({}),
+        MOONCAKE_WAREHOUSE_ROOT_STYLE_PROPS: [],
+        mooncakeWarehouseGetInventoryEntries: () => { scans++; return []; },
+        mooncakeWarehouseGetLayoutMetrics: () => ({ measured: true }),
+        mooncakeWarehouseGetQueuePlan: () => ({ actionCount: 2 }),
+        mooncakeWarehouseBuildMaterialRelations: () => new Map(),
+        mooncakeWarehouseGetManualMembership: () => ({categoryId: 'custom:first'}),
+        mooncakeWarehouseSyncNativeSectionTools: (_, model) => { toolbar = model; },
+        mooncakeWarehouseSyncQueueDock: (_, model) => { dock = model.queueSection; },
+        mooncakeWarehouseRenderPresentation: () => {},
+        mooncakeWarehouseRestorePresentation: options => {
+            assert.equal(options.keepExternal, true);
+            view.mooncakeWarehouseInventoryRoot = null;
+            restores++;
+        },
+        mooncakeCharacterIncrementalReady: true, characterInventoryItems: [stack]
+    };
+    vm.runInNewContext([
+        'mooncakeCollectionValues', 'mooncakeInventoryCharacterItems', 'mooncakeWarehouseBuildProjection',
+        'mooncakeWarehouseOrderSections', 'mooncakeWarehouseCreateQueueSection', 'mooncakeWarehouseBuildPresentationModel'
+    ].map(extractFunction).concat(renderNativeNavigation, renderWarehouse).join('\n'), view);
+    const render = () => view.mooncakeWarehouseRender();
+    for (let i = 0; i < 20; i++) {
+        view.characterInventoryItems = i % 2 ? [] : [stack, { ...stack }, { ...stack, enhancementLevel: 1 }];
+        render();
+        assert.equal(toolbar.sections.find(section => section.id === 'custom:first').count, i % 2 ? 0 : 2);
+        assert.equal(dock.count, 2);
+    }
+    assert.equal(scans, 0, 'native All updates must skip every inventory card');
+    selected = 'custom:first';
+    render();
+    assert.equal(scans, 1, 'entering a custom group must read cards in the same frame');
+    state.activeSectionId = null;
+    render();
+    assert.equal(restores, 1, 'returning to All must release the custom layout and keep the queue');
+    view.mooncakeCharacterIncrementalReady = false;
+    render();
+    assert.equal(scans, 2, 'incomplete game state still uses the native card fallback');
+    view.mooncakeWarehouseHasNativeInventoryFilter = () => true;
+    render();
+    view.mooncakeWarehouseHasNativeInventoryFilter = () => false;
+    view.mooncakeWarehouseIsNativeAllItemsTab = () => false;
+    render();
+    assert.equal(scans, 2, 'filtered and Favorites views never read the native card grid');
+}
 
 console.log('Inventory warehouse relayout checks passed.');

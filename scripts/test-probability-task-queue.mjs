@@ -106,6 +106,37 @@ for (const failure of ['unavailable', 'post', 'error', 'timeout']) {
 console.log('PASS unavailable/error/timeout/post failures share paced fallback, at most one main-thread solve per turn');
 
 {
+    const h = createProbabilityHarness(version, { worker: false }), c = h.context;
+    const messages = [];
+    c.MessageChannel = class {
+        port1 = {};
+        port2 = { postMessage: data => messages.push(() => this.port1.onmessage({ data })) };
+    };
+    const old = c.prewarmEnhancelateLevels('/items/a', [7]);
+    c.mooncakeClearEnhancementCalculationCaches();
+    const current = c.prewarmEnhancelateLevels('/items/b_85', [7], { includeExact: true });
+    messages.shift()();
+    assert.equal(h.counts.inversions, 0, 'a canceled channel callback ran a fresh batch');
+    while (messages.length) {
+        const before = h.counts.inversions;
+        messages.shift()();
+        assert(h.counts.inversions - before <= 1, 'a message blocked the UI with multiple solves');
+    }
+    assert.equal(await old, false);
+    assert.equal(await current, true);
+    assert.equal(h.counts.inversions, 6, 'ordinary and exact results must share the same six solves');
+    assert.equal(h.timers.size, 0, 'MessageChannel should yield without a timer');
+}
+{
+    const h = createProbabilityHarness(version, { worker: false }), c = h.context;
+    c.MessageChannel = class { constructor() { throw Error('not available'); } };
+    const pending = c.prewarmEnhancelateLevels('/items/a', [7]);
+    await h.drain();
+    assert.equal(await pending, true, 'channel construction failure must retain timer fallback');
+}
+console.log('PASS channel cancellation, paired exact work and timer fallback');
+
+{
     const h = createProbabilityHarness(version), c = h.context;
     const old = c.prewarmEnhancelateLevels('/items/a', [12]); h.tick(); const stale = h.posts[0];
     c.mooncakeClearEnhancementCalculationCaches(); assert.equal(await old, false);
