@@ -28,14 +28,36 @@ const config = { virtual: { enabled: true, guild_shrine_speed_level: 5 }, featur
 const select = { options: [{ value: 'system' }, { value: '0' }], add(option) { this.options.push(option); } };
 const document = {
     getElementById(id) { return controls.get(id); },
-    querySelector(selector) { return controls.get(selector.slice(1)); }
+    querySelectorAll(selector) {
+        if (selector === '[data-mooncake-virtual-config-input]') {
+            return [...controls.values(), ...stones.flatMap(stone => stone.fields.flatMap(field => [field, field.nextElementSibling]))];
+        }
+        return selector === '[data-mooncake-stone]' ? stones : [];
+    },
+    querySelector(selector) { return selector === '[data-mooncake-talisman-editor]' ? editor : controls.get(selector.slice(1)); }
 };
+const makeSelect = () => ({ value: '', options: [], replaceChildren(...choices) { this.options = choices; this.value = ''; } });
+const stones = Array.from({ length: 3 }, () => ({
+    fields: Array.from({ length: 4 }, () => ({ ...makeSelect(), nextElementSibling: makeSelect() })),
+    querySelectorAll() { return this.fields; }
+}));
+const summary = {}, warning = {};
+const editor = {
+    querySelectorAll: document.querySelectorAll,
+    querySelector(selector) { return selector.includes('warning') ? warning : summary; }
+};
+const glove = '/items/explorers_gloves_refined', belt = '/items/orions_belt_refined';
+const speed = '/talisman_modifiers/enhancing_speed', conservation = '/talisman_modifiers/conservation';
 const controls = new Map([['better-loot-tracker-guild-shrine-speed-level', select]]);
 let gameData, refreshes = 0;
 const context = vm.createContext({
     config, document, isZH: true, configPanel: document, currentMarketItem: null,
     Option: class { constructor(textContent, value) { Object.assign(this, { textContent, value }); } },
     getInitClientData: () => gameData,
+    mooncakeGearDefinitions: null, itemDetailMap: {},
+    ITEM_ENHANCE_LEVEL_TO_BUFF_BONUS_MAP: {0: 0, 13: 44},
+    MOONCAKE_ENHANCING_ACTION_TYPE_HRID: '/action_types/enhancing',
+    markSelectedVirtualProfileAsModified() {}, clearTimeout, setTimeout,
     mooncakeGuildShrineMaxLevel: null,
     characterGuildShrineSpeed: { level: 5, bonus: 2.5 },
     mooncakeRefreshEnhancingCommunityBuffCalculations: () => refreshes++,
@@ -48,12 +70,23 @@ const { ids, presets, autoSave } = vm.runInContext([
     block('    const DEFAULT_VIRTUAL_CONFIG =', '    const MOONCAKE_HOURLY_WAGE_TIER_KEYS'),
     block('    function mooncakeNormalizeGuildShrineLevel(', '    function mooncakeNormalizeVirtualEnhancingCommunityBuffLevel('),
     block('    function mooncakeGetGuildShrineMaxLevel(', '    function mooncakeRefreshEnhancingCommunityBuffCalculations('),
+    block('    const MOONCAKE_GLOVE_TYPES =', '    function mooncakeGetEnhancingTeaParams('),
     block('        const autoSave = (profileValues = null)', '        const virtualPresetSelect ='),
     '({ ids: MOONCAKE_VIRTUAL_PROFILE_CONTROL_IDS, presets: MOONCAKE_VIRTUAL_EQUIPMENT_PRESETS, autoSave })'
 ].join('\n'), context);
 for (const id of Object.values(ids)) {
     if (!controls.has(id)) controls.set(id, { value: '', checked: true });
 }
+controls.set(ids.glove_hrid, makeSelect());
+controls.set(ids.belt_hrid, makeSelect());
+for (const field of document.querySelectorAll('[data-mooncake-virtual-config-input]')) {
+    field.closest = () => true;
+    field.addEventListener = (event, handler) => { field[event] = handler; };
+}
+vm.runInContext(block('        let autoSaveTimer = 0;', '        // 点击外部关闭'), context);
+context.mooncakeRefreshVirtualGearControls(document);
+assert.equal(editor.hidden, true);
+assert.equal(stones[0].fields[0].options.length, 0, 'no belt should not render hundreds of modifier choices');
 assert.equal(ids.guild_shrine_speed_level, 'better-loot-tracker-guild-shrine-speed-level');
 assert(presets.every(preset => preset.values.guild_shrine_speed_level === 'system'));
 context.mooncakeRefreshGuildShrineControl();
@@ -88,3 +121,57 @@ for (const invalid of [null, undefined, false, '', '3.14', -1, 11, [], {}]) {
 }
 
 console.log('Virtual community buff and Tempo Shrine checks passed.');
+
+const equipped = {
+    enabled: true, glove_hrid: glove, glove_level: 18, belt_hrid: belt, belt_level: 13,
+    enhancer_type: 'divine', enhancer_level: 9, chance_cape_type: 'normal', chance_cape_level: 17,
+    talismans: [[{hrid: speed, grade: 6}, {hrid: conservation, grade: 4}], [], [{hrid: speed, grade: 4}, {hrid: conservation, grade: 6}]]
+};
+context.mooncakeSetVirtualProfileFormValues(equipped);
+autoSave(equipped);
+assert.equal(editor.hidden, false);
+assert.equal(config.virtual.glove_hrid, glove);
+assert.equal(config.virtual.belt_level, 13);
+assert.deepEqual(JSON.parse(JSON.stringify(config.virtual.talismans)), equipped.talismans);
+assert.match(summary.textContent, /3 槽.*31\.104%.*17\.0435%.*节用 \+10\.4883%/);
+assert.equal(stones[0].fields[1].options.find(opt => opt.value === speed).disabled, true);
+assert.equal(stones[1].fields[1].options.find(opt => opt.value === speed).disabled, false);
+assert.equal(stones[1].fields[1].nextElementSibling.disabled, true);
+const snapshot = context.mooncakeSnapshotVirtualProfileValues();
+for (const key of ['enhancer_type', 'enhancer_level', 'glove_hrid', 'glove_level', 'belt_hrid', 'belt_level', 'chance_cape_type', 'chance_cape_level']) {
+    assert.equal(snapshot[key], equipped[key], `the paired gear control must round-trip ${key}`);
+}
+for (const cape of ['none', 'refined', 'normal']) {
+    controls.get(ids.chance_cape_type).value = cape;
+    controls.get(ids.chance_cape_type).change();
+    assert.equal(config.virtual.chance_cape_type, cape);
+    assert.equal(config.virtual.chance_cape_level, 17, 'changing the cape should preserve its level');
+}
+stones[0].fields[0].nextElementSibling.value = '3';
+const beforeGearChange = refreshes;
+stones[0].fields[0].nextElementSibling.input();
+context.mooncakeRefreshVirtualGearControls(document);
+stones[0].fields[0].nextElementSibling.change();
+assert.equal(refreshes, beforeGearChange + 1);
+assert.equal(snapshot.talismans[0][0].grade, 6);
+assert.equal(config.virtual.talismans[0][0].grade, 3, 'late game data must preserve pending edits');
+controls.get(ids.belt_hrid).value = '/items/talisman_belt';
+controls.get(ids.belt_hrid).change();
+assert.equal(config.virtual.talismans.length, 1);
+context.mooncakeSetVirtualProfileFormValues({...equipped, talismans:[[{hrid:'/talisman_modifiers/unavailable',grade:4}]]});
+autoSave();
+assert.equal(config.virtual.talismans[0][0].grade, 4);
+assert.match(warning.textContent, /⚠/);
+context.mooncakeSetVirtualProfileFormValues({enabled:true, glove_level:-1});
+autoSave();
+assert.equal(config.virtual.glove_hrid, '/items/enchanted_gloves');
+assert.equal(config.virtual.glove_level, -1);
+assert.equal(config.virtual.belt_hrid, '');
+assert.equal(config.virtual.talismans.length, 0);
+assert.equal(editor.hidden, true);
+controls.get(ids.belt_hrid).value = belt;
+controls.get(ids.belt_hrid).change();
+assert.equal(stones[0].fields[0].value, '', 'choosing a legacy profile must clear hidden draft data');
+assert.equal(stones[0].fields[0].options.length > 1, true);
+assert.equal(warning.textContent, '');
+console.log('Virtual enhancer, glove, belt, cape and talisman controls passed.');

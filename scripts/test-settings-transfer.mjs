@@ -56,14 +56,19 @@ function device(entries = [], characterId = '11') {
     return { storage, context, backup: () => context.mooncakeCreateSettingsBackup(),
         parse: text => context.mooncakeParseSettingsBackup(text), apply: data => context.mooncakeApplySettingsBackup(data) };
 }
+const line = { hrid: '/talisman_modifiers/enhancing_speed', grade: 6 };
+const virtualGear = {
+    glove_hrid: '/items/explorers_gloves', glove_level: 16, belt_hrid: '/items/orions_belt_refined', belt_level: 14,
+    talismans: [[line], [], [line, {hrid: '/talisman_modifiers/skilling_speed', grade: 3}]]
+};
 const customConfig = {
-    virtual: { enabled: true, community_enhancing_speed_level: 12, guild_shrine_speed_level: 5 },
-    virtualProfiles: [{ id: 'my-profile', name: '自用强化', values: { enabled: true, enhancing_level: 160, guild_shrine_speed_level: 0 } }],
+    virtual: { enabled: true, community_enhancing_speed_level: 12, guild_shrine_speed_level: 5, ...virtualGear },
+    virtualProfiles: [{ id: 'my-profile', name: '自用强化', values: { enabled: true, enhancing_level: 160, guild_shrine_speed_level: 0, ...virtualGear } }],
     virtualRivals: ['custom:my-profile'],
     ui: { fabVisible: false },
     preferences: { enhancementRouteObjective: 'standardHourly', enhancementStandardHourlyM: 12, marketLevelJumpSequence: '0,7,10,12',
-        myListingTypes: { '501': { type: 'pinned', updatedAt: 123 } } },
-    features: { marketHourlyWage: false, antiSuicideEnhancement: true },
+        orderPriceActions: [1.25,100,7,3,80,1.5], myListingTypes: { '501': { type: 'pinned', updatedAt: 123 } } },
+    features: { marketHourlyWage: false, antiSuicideEnhancement: true, antiSuicideAlchemy: false, orderPriceActions: false },
     lazyEnhancementPresets: [{ itemHrid: '/items/sword', targetLevel: 12, protectionItemHrid: '/items/mirror', protectionLevel: 6, isDefault: true }],
     lazyEnhancementShortcuts: { target: [10, 12], protect: [6], repeat: [], combined: [] }
 };
@@ -80,6 +85,9 @@ const origin = device([
     ['Mooncake_marketPersonalTradeHistory_v1:11', 'PRIVATE-TRADES'], ['anotherPlugin', 'PRIVATE-OTHER']
 ]);
 const serialized = JSON.stringify(origin.backup());
+assert.doesNotMatch(serialized, /antiSuicide/, 'upgrading must omit retired feature flags from new backups');
+assert(!vm.runInContext('Object.keys(config.features).some(key => key.startsWith("antiSuicide"))', origin.context),
+    'upgrading must discard retired flags from local preferences');
 assert(!serialized.includes('PRIVATE'), 'export must never include credentials, histories, caches or other plugins');
 const backup = origin.parse('\uFEFF' + serialized);
 const otherPartitions = JSON.stringify({ version: 1, categories: [{ id: 'custom:other', name: '另一角色' }], memberships: [] });
@@ -93,8 +101,33 @@ const restored = JSON.parse(destination.storage.getItem(configKey));
 assert.deepEqual(restored, JSON.parse(serialized).config, 'settings replace, rather than merge with, the destination');
 assert.equal(restored.preferences.enhancementStandardHourlyM, 12);
 assert.equal(restored.features.marketHourlyWage, false);
+assert.equal(restored.features.orderPriceActions, false);
+const defaultPrices = '/2,-10,-5,+5,+10,*2';
+const migratedPrices = '/1.25,-100,-7,+3,+80,*1.5';
+assert.equal(restored.preferences.orderPriceActions, migratedPrices, 'old local settings retain all six values');
+const oldPrices = JSON.parse(serialized);
+oldPrices.config.preferences.orderPriceActions = customConfig.preferences.orderPriceActions;
+assert.equal(destination.parse(JSON.stringify(oldPrices)).config.preferences.orderPriceActions, migratedPrices);
+const parsePrices = destination.context.mooncakeParseOrderPriceSequence;
+assert.equal(parsePrices('  '), defaultPrices);
+assert.equal(parsePrices(' ＋７，÷ 1.25， −10 ,× 2.50, ＊３,／２ '), '+7,/1.25,-10,*2.5,*3,/2');
+assert.equal(parsePrices('-1'), '-1');
+assert.equal(parsePrices('+1000,*1000,/1.01,-1000'), '+1000,*1000,/1.01,-1000');
+const longSequence = '+1,/2,-3,*4,+5,/6,-7,*8,+9,/10,-11,*12';
+const customPrices = device([[configKey, JSON.stringify({preferences:{orderPriceActions:longSequence}})]]);
+assert.equal(destination.parse(JSON.stringify(customPrices.backup())).config.preferences.orderPriceActions, longSequence);
+for (const invalid of [[1,10,5,5,10,2], [2,10,5.1,5,10,2], [2,10,5,5,10,2.001], [2,10,5,5,10], [2,10,5,5,1001,2],
+    [2,-10,5,5,10,2], [2,10,5,'5',10,2], null, 5, {}, '10', '+0', '-0', '/0', '/1', '*1.001', '+1.5', '+1e2',
+    '*1000.01', '-1001', '+2,,*4', '+1,', '++2', '/2,+3,invalid', '+3+2', longSequence + ',+13']) {
+    const broken = JSON.parse(serialized);
+    broken.config.preferences.orderPriceActions = invalid;
+    assert.throws(() => destination.parse(JSON.stringify(broken)), /orderPriceActions/);
+}
 assert.equal(restored.virtual.guild_shrine_speed_level, 5);
 assert.equal(restored.virtualProfiles[0].values.guild_shrine_speed_level, 0);
+for (const gear of [restored.virtual, restored.virtualProfiles[0].values]) {
+    for (const [key, expected] of Object.entries(virtualGear)) assert.deepEqual(gear[key], expected);
+}
 assert.equal(destination.storage.getItem('Mooncake_protectionAssistant_enabled_v1'), '0');
 assert.equal(destination.storage.getItem('Mooncake_marketHistory_card_enabled_v1'), null, 'unset source preferences reset destination overrides');
 assert.equal(destination.storage.getItem(warehousePrefix + '22'), otherPartitions);
@@ -107,20 +140,39 @@ assert.equal(JSON.parse(JSON.stringify(destination.backup())).config.virtualProf
 console.log('PASS: two-device round trip; all settings, presets and matching-character partitions restored; unrelated data preserved.');
 
 const blank = device().backup();
+assert.equal(blank.config.preferences.orderPriceActions, defaultPrices);
+assert.equal(device([[configKey, '{"preferences":{"orderPriceActions":"bad"}}']]).backup().config.preferences.orderPriceActions, defaultPrices);
 assert.equal(blank.config.virtual.guild_shrine_speed_level, 'system');
 const legacy = JSON.parse(serialized);
+Object.assign(legacy.config.features, { antiSuicideEnhancement: false, antiSuicideAlchemy: true });
+delete legacy.config.preferences.orderPriceActions;
+delete legacy.config.features.orderPriceActions;
 delete legacy.config.virtual.guild_shrine_speed_level;
 delete legacy.config.virtualProfiles[0].values.guild_shrine_speed_level;
+for (const values of [legacy.config.virtual, legacy.config.virtualProfiles[0].values]) {
+    for (const key of Object.keys(virtualGear)) delete values[key];
+}
 const upgraded = device([[configKey, JSON.stringify(customConfig)]]);
 upgraded.apply(upgraded.parse(JSON.stringify(legacy)));
+assert.doesNotMatch(upgraded.storage.getItem(configKey), /antiSuicide/, 'legacy backups remain importable without restoring retired settings');
+assert.equal(JSON.parse(upgraded.storage.getItem(configKey)).features.marketHourlyWage, false);
 const reloaded = device([...upgraded.storage.values]).backup();
+assert.equal(reloaded.config.preferences.orderPriceActions, defaultPrices);
 assert.equal(reloaded.config.virtual.guild_shrine_speed_level, 'system', 'an old backup clears earlier fixed overrides');
+assert.equal(reloaded.config.virtual.glove_hrid, '/items/enchanted_gloves');
+assert.equal(reloaded.config.virtual.belt_hrid, '');
+assert.equal(reloaded.config.virtual.talismans.length, 0);
 assert.deepEqual(JSON.parse(JSON.stringify(blank.warehouses['11'])).categories, [], 'default current-character partitions are portable too');
 assert.notEqual(blank.warehouses['11'].sectionCollapsed['system:current-queue'], true, 'old or empty settings leave the queue expanded');
 const beforeInvalid = [...destination.storage.values];
 const invalid = [
     'not JSON', '[]', '{}', JSON.stringify({ ...backup, version: 2 }),
     JSON.stringify({ ...backup, config: { ...backup.config, virtual: [] } }),
+    ...[{glove_level: -2}, {glove_hrid: ''}, {belt_level: 21}, {belt_hrid: '<invalid>'},
+        ...[[[],[],[],[]], [[line,line]], [[{...line, grade:0}]], [[{...line, grade:7}]], [[{hrid:5,grade:2}]],
+            [null], [[null]], [[{hrid:'invalid',grade:2}]]].map(talismans => ({talismans}))
+    ].map(fields => JSON.stringify({ ...backup, config: { ...backup.config, virtual: { ...backup.config.virtual, ...fields } } })),
+    JSON.stringify({ ...backup, config: { ...backup.config, virtualProfiles: [{id:'bad', name:'bad', values:{talismans:[[line,line]]}}] } }),
     ...[-1, 21, 0.5, '5', false, null].map(guild_shrine_speed_level => JSON.stringify({
         ...backup, config: { ...backup.config, virtual: { ...backup.config.virtual, guild_shrine_speed_level } }
     })),
@@ -166,8 +218,9 @@ assert.deepEqual(full.storage.values, oldFull);
 console.log('PASS: failed and quota-limited imports roll back; live settings remain unchanged.');
 
 if (process.argv.includes('--serve')) {
-    const css = block('            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-tabpanel="settings"] { display:grid;',
-        '            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-select],');
+    const css = block('            ${scope} [data-mooncake-enhancement-settings-tabpanel="settings"] { display:grid;',
+        '            ${scope} [data-mooncake-enhancement-settings-select],')
+        .replaceAll('${scope}', '#better-loot-tracker-config-panel');
     const html = `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>设置迁移检查</title>
     <style>body{margin:24px;background:#151922;color:#dfe7fb;font:14px system-ui}button{cursor:pointer}pre{white-space:pre-wrap;overflow-wrap:anywhere}#better-loot-tracker-config-panel{max-width:1120px;margin:auto}button:disabled{opacity:.5}${css}</style>
     <div id="better-loot-tracker-config-panel"><h2>设置中心</h2><div id="transfer"></div>

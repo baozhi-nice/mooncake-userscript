@@ -7,11 +7,11 @@ import vm from 'node:vm';
 const scriptDirectory = dirname(fileURLToPath(import.meta.url));
 const source = await readFile(resolve(scriptDirectory, '..', 'src', 'mooncake.js'), 'utf8');
 const start = source.indexOf('    const MARKET_CACHE_KEY');
-const end = source.indexOf('    function readMWICoreMarketData');
+const end = source.indexOf('    function cleanupLegacyMarketCaches');
 const wsStart = source.indexOf('    function updateMarketCacheFromWS');
-const wsEnd = source.indexOf('\n\n\n\n    function getMarketData', wsStart);
+const wsEnd = source.indexOf('    let tooltipStyleInjected', wsStart);
 const priceHelperStart = source.indexOf('    function mooncakeGetOrderBookBestPrice');
-const priceHelperEnd = source.indexOf('\n\n    function mooncakeGetUsableMarketQuote', priceHelperStart);
+const priceHelperEnd = source.indexOf('    function mooncakeResolveEnhancementMarketQuotes', priceHelperStart);
 const resolverStart = source.indexOf('    function mooncakeResolveEnhancementMarketQuotes');
 const resolverEnd = source.indexOf('\n\n    const MOONCAKE_ORDER_BOOK_ARCHIVE_ENABLED_KEY', resolverStart);
 assert.notEqual(start, -1, 'market-cache block must exist');
@@ -42,6 +42,9 @@ globalThis.__bridgeTest = {
     }),
     getQ7Overlay: () => mooncakeQ7MarketOverlay,
     setMarketDataUpdateTimestamp: mooncakeSetMarketDataUpdateTimestamp,
+    fetchMarketApi,
+    getMarketData,
+    applyQ7: mooncakeApplyQ7MarketCacheUpdate,
     updateMarketCacheFromWS,
     resolveEnhancementMarketQuotes: mooncakeResolveEnhancementMarketQuotes
 };`;
@@ -80,7 +83,7 @@ const calls = {
     enhancementRefresh: []
 };
 
-const context = vm.createContext({
+const fixture = {
     console,
     localStorage,
     mooncakeClearEnhancementRouteCache() { calls.clearRoute++; },
@@ -102,13 +105,13 @@ const context = vm.createContext({
         return Number.isFinite(numeric) && numeric > 0 ? numeric : null;
     },
     Date: { now: () => nowMs },
-    getMarketData() { return null; },
     window: {
         addEventListener(type, handler) { listeners.set(type, handler); },
         logInitData() {}
     }
-});
+};
 
+const context = vm.createContext({ ...fixture });
 vm.runInContext(bridgeSource, context, { filename: 'mooncake-q7-bridge.js' });
 const handler = listeners.get('mwi-q7-market-updated');
 assert.equal(typeof handler, 'function', 'MoonCake must listen for Q7 updates');
@@ -240,4 +243,73 @@ handler({ detail: { success: true } });
 assert.equal(context.__bridgeTest.getMarketDataUpdateState().timestamp, publicTimestamp, 'an undated Q7 cache must not clear a newer public timestamp');
 assert.equal(context.__bridgeTest.getMarketDataUpdateState().source, 'public-api', 'an undated Q7 cache must not replace a newer public source');
 
-console.log('Validated MoonCake Q7 event bridge.');
+// Start a real public refresh before receiving a live order book, then
+// complete it afterwards. Both recipe costs and level rows must agree.
+let deliver;
+let reporter = null;
+const now = Math.floor(nowMs / 1000);
+const race = vm.createContext({
+    ...fixture,
+    location: { hostname: 'www.milkywayidle.com' },
+    fetch: () => new Promise(resolve => { deliver = data => resolve({ ok: true, data }); }),
+    mooncakeReadJsonResponse: async response => response.data,
+    localStorage: {
+        getItem(key) {
+            if (key === 'mwi-q7-market-refresh.snapshot.v1') return JSON.stringify(reporter);
+            if (key === 'MWITools_marketAPI_json') return JSON.stringify({ timestamp: now - 1800, marketData: fallbackMarketData });
+            return null;
+        }
+    }
+});
+vm.runInContext(bridgeSource, race, { filename: 'mooncake-market-refresh-race.js' });
+const api = race.__bridgeTest;
+const item = '/items/explorers_gloves';
+const other = '/items/official_only';
+const level = () => api.getMarketData().marketData[item][0];
+const detail = () => api.getSnapshotCache()[`${item}:0`];
+const refresh = async (timestamp, a, b, otherBid = 345) => {
+    const pending = api.fetchMarketApi();
+    deliver({ timestamp, marketData: { [item]: { 0: { a, b } }, [other]: { 0: { a: 410, b: otherBid } } } });
+    await pending;
+};
+const delayed = api.fetchMarketApi();
+api.updateMarketCacheFromWS({
+    itemHrid: item,
+    orderBooks: { 0: { asks: [[300e6, 1]], bids: [[54e6, 1]] }, 12: { asks: [], bids: [[920e6, 1]] } },
+    priceBandMins: [1], priceBandMaxs: [500e6]
+});
+assert.equal(api.getMarketDataCache()[other][0].a, 400, 'a game quote arriving before initialization must not suppress the external base');
+deliver({ timestamp: (now - 1200) * 1000, marketData: { [item]: { 0: { a: -1, b: 9e6, v: 42 } } } });
+await delayed;
+assert.equal(level().a, 300e6, 'a delayed public no-ask must not displace a live glove ask used for refining');
+assert.equal(level().b, 54e6, 'the same live bid must survive');
+assert.equal(level().v, 42, 'public metadata should be imported alongside live prices');
+assert.equal(api.getMarketDataCache()[item][12].b, 920e6, 'a level absent from the public response must keep its game quote');
+assert.equal(api.getMarketDataUpdateState().timestamp, now - 1200, 'the market clock describes the public snapshot, not one live item');
+await refresh(now + 5, 290e6, 44e6);
+assert.equal(level().a, 300e6, 'within the five-second skew window the game wins');
+await refresh(now + 6, -1, 63e6);
+assert.equal(level().a, -1, 'a genuinely newer public empty ask replaces an outdated game quote');
+assert.equal(detail().bid, 63e6, 'the rendered level must follow the public refresh');
+assert.equal(detail().priceBandMax, 500e6, 'source changes must preserve price bands');
+assert.equal(api.resolveEnhancementMarketQuotes(item, 0, 54e6, 300e6).ask, -1, 'delayed render arguments must not revive an outdated ask');
+await refresh(now - 200, 333e6, 222e6);
+await refresh(undefined, 444e6, 333e6);
+assert.equal(level().b, 63e6, 'late older or undated public snapshots cannot roll back prices');
+assert.equal(api.getMarketDataUpdateState().timestamp, now + 6, 'late public results cannot roll back the market clock');
+reporter = { sourceTimestamp: now + 100, marketData: { [item]: { 0: { a: 321e6, b: 222e6 } } } };
+api.applyQ7();
+reporter = null;
+await refresh(now + 20, 311e6, 211e6, 360);
+assert.equal(level().a, 321e6, 'a newer Q7 quote must survive an older public response even if storage is unavailable');
+assert.equal(api.getMarketDataCache()[other][0].b, 360, 'partial Q7 reports must not block public updates for other items');
+assert.equal(api.getMarketDataUpdateState().timestamp, now + 100);
+reporter = { sourceTimestamp: now + 50, marketData: { [item]: { 0: { a: 180e6, b: 90e6 } } } };
+api.applyQ7();
+assert.equal(api.resolveEnhancementMarketQuotes(item, 0, 211e6, 311e6).ask, 321e6, 'a delayed Q7 event must not evict a fresher Q7 quote');
+reporter = null;
+await refresh(now + 120, 320e6, 199e6);
+assert.equal(level().a, 320e6, 'a newer public snapshot must retire an outdated Q7 quote');
+assert.equal(api.resolveEnhancementMarketQuotes(item, 0, 222e6, 321e6).ask, 320e6, 'a retired Q7 overlay must not remain in the renderer');
+assert.equal(api.getMarketDataUpdateState().source, 'public-api');
+console.log('Validated MoonCake Q7 event bridge and out-of-order public market refreshes.');

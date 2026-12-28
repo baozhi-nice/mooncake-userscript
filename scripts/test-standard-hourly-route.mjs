@@ -114,9 +114,11 @@ assert.doesNotMatch(
 );
 assert.match(
     source,
-    /grid-template-areas:"lazy inventory base-cost" "route protection base-cost" "standard-hourly anti-suicide-enhancement queue-next"/,
+    /grid-template-areas:"lazy inventory base-cost" "route protection base-cost" "standard-hourly buff queue-next"/,
     'wide settings must put the standard-hourly input below the route selector and pin base-cost controls in the upper-right two rows'
 );
+assert.match(source, /function mooncakeBuildEnhancementRouteNotice\(/, 'Mirror recommendation needs a dedicated route notice');
+assert.match(source, /routeNotice = mooncakeBuildEnhancementRouteNotice\(routeRecommendation\)/, 'the protection helper must render the route notice');
 assert.match(source, /if \(!\(Number\(price\) > 0\) && selectionMode !== 'standard'\) return null;/, 'standard hourly must remain available without a final-item quote');
 const mirrorModes = [];
 sandbox.mooncakeGetEnhancementRouteSelectionMode = objective => objective;

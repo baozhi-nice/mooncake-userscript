@@ -6,6 +6,8 @@ import { createServer } from 'node:http';
 const projectRoot = resolve(import.meta.dirname, '..');
 const source = await readFile(resolve(projectRoot, 'src', 'mooncake.js'), 'utf8');
 
+const marketSettings = source.slice(source.indexOf('market.rows.append('), source.indexOf('listings.rows.append('));
+assert.match(marketSettings, /jumpLevelRow,\s+mooncakeCreateEnhancementSettingsToggle\('order-price-actions',[\s\S]*mooncakeCreateOrderPriceSettings\(\)\s+\);\s*$/, 'price shortcuts belong at the end of Market display');
 assert.match(source, /@media \(min-width:1320px\)/, 'wide settings layout must have a dedicated breakpoint');
 assert.match(
     source,
@@ -19,9 +21,12 @@ assert.match(
 );
 assert.match(
     source,
-    /grid-template-areas:"lazy inventory base-cost" "route protection base-cost" "standard-hourly anti-suicide-enhancement queue-next" "style anti-suicide-alchemy buff" "reminder reminder-level \."/,
+    /grid-template-areas:"lazy inventory base-cost" "route protection base-cost" "standard-hourly buff queue-next" "style reminder reminder-level"/,
     'enhancement settings must keep base cost in the upper-right and standard hourly below the route selector'
 );
+assert.match(source, /grid-template-areas:"lazy base-cost" "route base-cost" "standard-hourly inventory" "protection queue-next" "style buff" "reminder reminder-level"/,
+    'the two-column layout must keep the queue and reminder controls in visible rows');
+assert.doesNotMatch(source, /anti-suicide-|MooncakeAntiSuicide|严禁自杀|炼金戒赌/i, 'retired action prompts must not install handlers or settings');
 assert.match(source, /isZH \? '棒棒糖按钮🍭' : 'Lollipop button'/, 'lollipop visibility should use the merged setting title');
 assert.match(source, /isZH \? '包子页签或按Ctrl\+Alt\+D隐藏\/显示'/, 'lollipop visibility should explain both restore paths');
 assert.doesNotMatch(source, /data-mooncake-enhancement-settings-fab-shortcut/, 'lollipop shortcut must not render as a separate settings card');
@@ -37,7 +42,8 @@ if (process.argv.includes('--serve')) {
     const upgrade = source.slice(source.indexOf('    function mooncakeUpgradeVirtualConfigPanel('));
     const panelStyle = upgrade.match(/configPanel\.style\.cssText = '([^']+)'/)[1];
     const cssStart = upgrade.indexOf('style.textContent = `') + 'style.textContent = `'.length;
-    const css = upgrade.slice(cssStart, upgrade.indexOf('`;', cssStart));
+    const css = upgrade.slice(cssStart, upgrade.indexOf('`;', cssStart))
+        .replaceAll('${scope}', upgrade.match(/const scope = '([^']+)'/)[1]);
     const builders = source.slice(
         source.indexOf('    function mooncakeCreateSettingsTransferSection('),
         source.indexOf('    function mooncakeNormalizeEnhancementSettingsTab(')
@@ -60,6 +66,10 @@ if (process.argv.includes('--serve')) {
 </div>
 <script>
 const isZH = true;
+const DEFAULT_PREFERENCES = {orderPriceActions:'/2,-10,-5,+5,+10,*2'};
+const config = {features:{},preferences:{...DEFAULT_PREFERENCES}};
+const saveConfig = () => {}, mooncakeScheduleOrderModalScan = () => {};
+${source.slice(source.indexOf('    function mooncakeParseOrderPriceSequence('), source.indexOf('    config.preferences.orderPriceActions = mooncakeParseOrderPriceSequence('))}
 const mooncakeGetEnhancementSettingsToggleValue = () => true;
 ${defaults}
 let testProfile = structuredClone(MOONCAKE_DEFAULT_HOURLY_WAGE_COLOR_PROFILE);
@@ -118,9 +128,11 @@ market.append(
     toggle('duration', '挂单时长', '在订单簿显示挂单已存在时长。'),
     toggle('dungeon', '地下城代币提示', '购买挂牌或订单行购买时，标记当前每代币买一最优的地下城兑换物。'),
     toggle('navigation', '快捷导航', '显示等级、关联物品与最近访问入口。'),
-    inputRow('最近访问数量', '快捷导航保留最近访问的市场物品，范围 1–20，默认 5。', '5', false, 'number'),
+    inputRow('最近访问数量', '快捷导航保留最近访问的市场物品，范围 1–20。', '5', false, 'number'),
     inputRow('快捷等级', '用逗号分隔 0–20，例如 0,5,7,10；留空即默认。', '0,7,8,10,11,12,14'),
-    selectRow('默认跳转等级', '生活精华跳转装备时使用。', ['+0', '+7', '+10', '+12'])
+    selectRow('默认跳转等级', '生活精华跳转装备时使用。', ['+0', '+7', '+10', '+12']),
+    toggle('order-price-actions', '市场快捷调价', '新建买卖挂牌时，按档数或倍数调整当前单价。'),
+    mooncakeCreateOrderPriceSettings()
 );
 const listings = section('listings', '我的挂单', '管理、记录与定价。');
 listings.append(
@@ -140,11 +152,9 @@ const enhance = section('enhance', '强化', '方案、计算与界面辅助。'
     ['route', selectRow('强化路线', '标准工时：把时间折算为成本，自动权衡保护消耗与预计耗时。', ['标准工时', '最高工时', '最高利润'])],
     ['standard-hourly', inputRow('标准工时设定', '仅供“标准工时”策略使用：按该工时算最低成本来判断保护等级。', '12', true)],
     ['protection', toggle('protection', '保护助手', '隐藏高风险保护选项。')],
-    ['anti-suicide-enhancement', toggle('safe', '严禁自杀', '星空强化器 +13 起的普通强化需要连续确认；贤璐路线会明确提示。')],
     ['queue-next', toggle('next', '下一次队列', '在行动队列中显示“设为下一次”；收藏插件已提供时自动避让。')],
     ['style', toggle('style', '强化等级美化', '按等级分级着色。')],
     ['buff', toggle('buff', '强化buff', '计入实时强化速度。')],
-    ['anti-suicide-alchemy', toggle('alchemy', '炼金戒赌', '选择“计划内转化”后会自动关闭此项。')],
     ['reminder', toggle('reminder', '强化等级提醒', '低于阈值时放大停止按钮。')],
     ['reminder-level', inputRow('提醒等级', '达到该等级时提醒。', '10')]
 ].forEach(([key, row]) => { row.setAttribute('data-mooncake-settings-enhance-row', key); enhance.append(row); });

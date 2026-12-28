@@ -12,7 +12,7 @@ const extract = name => {
 const functions = [
     'mooncakeFormatCompactNumber', 'mooncakeFormatHistoryPrice', 'mooncakeFormatMarketHistoryPrice',
     'mooncakeFormatSignedHourlyWage', 'mooncakeFormatHourlyWageCompact', 'mooncakeEscapeHtml',
-    'mooncakeFormatMarketHistoryHourlyVolume', 'mooncakeBuildMarketHistoryHourlyRange',
+    'mooncakeFormatMarketHistoryHourlyVolume', 'mooncakeFormatMarketHistoryVolumeRate', 'mooncakeBuildMarketHistoryHourlyRange',
     'mooncakeBuildMarketHistoryMedianTitle', 'mooncakeIsMarketHistoryEquipmentTarget',
     'mooncakeBuildMarketHistoryOrderValue', 'mooncakeGetMarketHistoryCardOrderPresentation',
     'mooncakeBuildMarketHistoryRows', 'mooncakeBuildMarketHistoryCardHtml', 'mooncakeStyleMarketHistoryCard',

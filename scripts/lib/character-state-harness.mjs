@@ -24,13 +24,14 @@ export function createCharacterStateHarness(version) {
     let gameState = null;
     const noop = () => {};
     const c = vm.createContext({
-        console, Date: { now: () => now }, JSON,
+        console, Date: { now: () => now }, JSON, Map,
         characterItems: null, characterInventoryItems: null, characterSkills: null, characterBuffs: null,
         mooncakeInventoryStackIndices: new WeakMap(),
         characterHouseRoomMap: null, characterActionTypeDrinkSlotsMap: null,
         characterAchievementActionTypeBuffsMap: null, characterCommunityActionTypeBuffsMap: null,
         characterGuildEnhancingBuffs: [], characterGuildShrineSpeed: { level: 0, bonus: 0 },
         mooncakeGuildShrineMaxLevel: null, getInitClientData: () => null, mooncakeGetVirtualRivalChoices: () => [],
+        mooncakeGearDefinitions: null, isZH: true,
         mooncakeCharacterId: null, mooncakeCharacterDataSource: 'none', mooncakeCharacterCalcSignature: '',
         mooncakeCharacterActions: [], mooncakeCharacterActionsRevision: 0, mooncakeCharacterActionsSource: 'none',
         mooncakeHasActionSnapshot: false, updateMooncakeEnhanceSnapshotFromAction: noop,
@@ -60,6 +61,8 @@ export function createCharacterStateHarness(version) {
         scheduleMooncakeEnhanceProtectionBuyBox: noop
     });
     const names = ['mooncakeCollectionValues', 'mooncakeCollectionEntries', 'mooncakeMapToObject', 'mooncakeGetMapEntry',
+        'mooncakeNewGearState', 'mooncakeGearBelongsToCharacter', 'mooncakeLoadoutItem', 'mooncakeIndexLoadoutItems', 'mooncakeSelectLoadout',
+        'mooncakeActionGear', 'mooncakeSyncActionGear', 'mooncakeReadLoadoutForm',
         'mooncakeGetGuildShrineMaxLevel', 'mooncakeGuildShrineBonusForLevel', 'mooncakeNormalizeGuildShrineLevel',
         'mooncakeReadGuildShrineSpeed', 'mooncakeGetLiveGuildShrineSpeed', 'mooncakeGetEffectiveGuildShrineSpeed',
         'mooncakeRelevantCharacterItems', 'mooncakeInventoryCharacterItems', 'mooncakeCollectItemHrids', 'mooncakeGetEnhancingDrinkHrids',
@@ -72,6 +75,12 @@ export function createCharacterStateHarness(version) {
         'mooncakeReplaceCharacterActions', 'mooncakeMergeCharacterActionUpdates', 'mooncakeApplyCompletedCharacterAction',
         'mooncakeHandleCharacterWebSocketMessage', 'mooncakeApplyCharacterEndDeltas'];
     vm.runInContext(names.filter(name => version.functions.has(name)).map(name => version.functions.get(name)).join('\n'), c);
+    if (c.mooncakeNewGearState) {
+        c.mooncakeGearState = c.mooncakeNewGearState();
+        const block = (from, to) => version.source.slice(version.source.indexOf(from), version.source.indexOf(to, version.source.indexOf(from)));
+        vm.runInContext(block('    const MOONCAKE_GLOVE_TYPES =', '    function mooncakeGetEnhancingTeaParams(')
+            + block('    const ITEM_ENHANCE_LEVEL_TO_BUFF_BONUS_MAP =', '    const ENHANCE_DEFAULT_PARAMS ='), c);
+    }
     const signature = c.mooncakeBuildCharacterCalcSignature;
     c.mooncakeBuildCharacterCalcSignature = () => { counts.signatureBuilds++; return signature(); };
     function advance(ms) {
@@ -90,6 +99,7 @@ export function createCharacterStateHarness(version) {
             characterItems: snapshot.characterItems, characterBuffs: snapshot.characterBuffs,
             characterHouseRoomMap: snapshot.characterHouseRoomMap, actionTypeDrinkSlotsMap: snapshot.actionTypeDrinkSlotsMap,
             achievementActionTypeBuffsMap: snapshot.achievementActionTypeBuffsMap,
+            characterLoadoutDict: snapshot.characterLoadoutDict, characterTalismanMap: snapshot.characterTalismanMap,
             ...(Object.hasOwn(snapshot, 'guildActionTypeBuffsDict') ? { guildActionTypeBuffsDict: snapshot.guildActionTypeBuffsDict } : {}),
             ...(Object.hasOwn(snapshot, 'guildActionTypeBuffsMap') ? { guildActionTypeBuffsMap: snapshot.guildActionTypeBuffsMap } : {}),
             communityActionTypeBuffsMap: snapshot.communityActionTypeBuffsMap, characterActions: snapshot.characterActions } : null;

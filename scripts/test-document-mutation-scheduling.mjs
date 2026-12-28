@@ -7,7 +7,10 @@ const source = await readEnhancementSource();
 const names = [
     'mooncakeGetDocumentMutationContext', 'mooncakeQueryDocumentRoots',
     'ensureDocumentMutationObserver', 'subscribeDocumentMutations',
-    'mooncakeHandleEnhancementLevelStyleMutations', 'mooncakeQueueEnhancementLevelStyleRoot'
+    'mooncakeHandleEnhancementLevelStyleMutations', 'mooncakeQueueEnhancementLevelStyleRoot',
+    'mooncakeHandleLazyEnhancementMutations', 'mooncakeLazyEnhancementNodeTouchesFeature',
+    'mooncakeIsLazyEnhancementInternalNode', 'mooncakeHandleEnhancementStopMutations',
+    'mooncakeEnhancementStopMutationRelevant'
 ];
 for (const name of names) assert(source.functions.has(name));
 if (!process.argv.includes('--serve')) {
@@ -91,6 +94,13 @@ let mooncakeActiveDocumentMutationContext = null;
 const mooncakeEnhancementLevelStylePending = new Set();
 const mooncakeIsEnhancementLevelStyleEnabled = () => true;
 const mooncakeScheduleEnhancementLevelStyleFlush = () => {};
+${source.source.match(/^    const MOONCAKE_(?:ENH_PROTECTION_BUY_ID|ENH_CURRENT_PLAN_ID|ENH_MARKET_PLAN_COLUMN_ID|LAZY_ENHANCEMENT_CONTROL_ATTR|ENH_COST_MARKET_ATTR|ENH_COST_PURCHASE_CARD_ATTR) = .*;$/gm).join('\n')}
+${source.source.match(/    const MOONCAKE_LAZY_ENHANCEMENT_EXTERNAL_CONTROLS_SELECTOR = \[[^;]+;/)[0]}
+let wakes = 0, lazy = 0, reminder = 0;
+const mooncakeIsLazyEnhancementEnabled = () => { wakes++; return true; };
+const mooncakeIsEnhancementStopReminderEnabled = () => { wakes++; return true; };
+const mooncakeScheduleLazyEnhancement = () => lazy++;
+const mooncakeScheduleEnhancementStopReminder = () => reminder++;
 ${source.source.match(/^    const MOONCAKE_(?:RECENT_MARKET_ENHANCEMENT_MARKER_ATTR|ENHANCEMENT_LEVEL_SELECTOR) = .*;$/gm).join('\n')}
 ${names.map(name => source.functions.get(name)).join('\n')}
 const wait=${settlePricingBrowserFrames.toString()};
@@ -175,6 +185,41 @@ async function run(){document.getElementById('run').disabled=true;const checks=[
         await wait(30);
         expect(elementOnly.every(name => calls[name] === 2), '元素增删被漏掉');
     } finally { stops.forEach(stop => stop()); }
+ });
+ await check('行动计时跳过无关强化检查，保留外部控件、移除和移位通知', async () => {
+    const timers = Array.from({ length: 200 }, () => document.createElement('span'));
+    stage.append(...timers);
+    await wait(30);
+    const stopLazy = subscribeDocumentMutations('lazy-enhancement', mooncakeHandleLazyEnhancementMutations);
+    const stopReminder = subscribeDocumentMutations('enhancement-stop-reminder', mooncakeHandleEnhancementStopMutations);
+    try {
+        wakes = lazy = reminder = 0;
+        timers.forEach(timer => timer.textContent = '99');
+        await wait(30);
+        expect(wakes === 0, '无关文本触发强化检查');
+        timers[0].className = 'Header_currentAction_fixture';
+        timers[1].className = 'EnhancingPanel_enhancingPanel_fixture';
+        timers.forEach(timer => timer.textContent = '98');
+        await wait(30);
+        expect(lazy === 1 && reminder === 1, '行动栏或强化面板中的文本变化被跳过');
+        timers[0].remove();
+        timers[1].remove();
+        await wait(30);
+        expect(lazy === 2 && reminder === 2, '移除控件未通知');
+        const external = document.createElement('div');
+        external.id = 'mwiRepeatCountButton3';
+        stage.append(external);
+        await wait(30);
+        stage.append('tick');
+        await wait(30);
+        expect(lazy === 4 && reminder === 2, '父节点内的外部预设控件被忽略');
+        const detached = document.createElement('div');
+        detached.className = 'Header_stopButtonContainer_fixture';
+        stage.append(timers[2]);
+        detached.append(timers[2]);
+        await wait(30);
+        expect(reminder === 3, '移到观察范围外的节点没有按新父级检查');
+    } finally { stopLazy(); stopReminder(); }
  });
  await check('回调内重新订阅只在下一批生效', async () => {
     let count = 0;

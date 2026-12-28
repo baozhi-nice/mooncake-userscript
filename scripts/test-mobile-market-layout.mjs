@@ -43,7 +43,7 @@ assert.match(source, /\[data-mooncake-order-archive-sides\] \{ grid-template-col
 assert.match(source, /\[data-mooncake-market-trade-log-filter="date-range"\] \{ flex:1 1 100%; \}/, 'the arbitrary date range must own a full mobile toolbar row');
 assert.match(source, /\[data-mooncake-market-trade-log-date-range\] \{ grid-template-columns:auto minmax\(0,1fr\); gap:4px 6px; \}/, 'the narrowest layout must stack labeled datetime inputs');
 assert.match(source, /data-mooncake-market-trade-log-date-boundary/, 'the stacked datetime inputs must keep visible start and end labels');
-assert.match(source, /\[data-mooncake-market-trade-log-start-time\], #better-loot-tracker-config-panel \[data-mooncake-market-trade-log-end-time\] \{ height:34px; font-size:16px; \}/, 'mobile datetime inputs must avoid iOS focus zoom');
+assert.match(source, /\[data-mooncake-market-trade-log-start-time\], \$\{scope\} \[data-mooncake-market-trade-log-end-time\] \{ height:34px; font-size:16px; \}/, 'mobile datetime inputs must avoid iOS focus zoom');
 
 const levelJumpBar = extractFunction('ensureMooncakeMarketEnhLevelJumpBar');
 assert.match(source, /const MOONCAKE_MARKET_LEVEL_BUTTONS_PER_ROW = 10;/, 'desktop level navigation must keep its established multi-row capacity');

@@ -13,7 +13,7 @@ const extract = name => {
 };
 const dataNames = ['mooncakeGetMarketHistoryHourlyVolume', 'processMarketHistory',
     'mooncakeAttachMarketHistoryTimeline', 'mooncakeFormatCompactNumber',
-    'mooncakeFormatMarketHistoryHourlyVolume', 'mooncakeBuildMarketHistoryHourlyVolumeTooltip',
+    'mooncakeFormatMarketHistoryHourlyVolume', 'mooncakeFormatMarketHistoryVolumeRate', 'mooncakeBuildMarketHistoryHourlyVolumeTooltip',
     'mooncakeIsMarketHistoryCacheFresh'];
 const uiNames = ['mooncakeIsMarketHistoryEquipmentTarget', 'mooncakeBuildMarketHistoryOrderValue',
     'mooncakeBuildCompactMarketHistoryColGroup', 'mooncakeBuildMarketHistoryRows',
@@ -60,6 +60,26 @@ assert.equal(format(rate(sparse).hourlyVolume), '0.008', 'rare trades must not r
 assert.equal(format(rate(hourlyRows(0)).hourlyVolume), '0');
 assert.equal(format(rate([]).hourlyVolume), '—', 'missing data is different from observed zero volume');
 assert.equal(rate(full.filter((_, i) => i !== 67)).complete, false, 'a missing middle hour is not silently counted as zero');
+// The public feed returned 167 snapshots with the same missing hour across
+// materials. Keep the cutoff fixed and count real zeroes, but not missing data.
+const gapRows = hourlyRows(0).filter((_, i) => i !== 99);
+gapRows[0].v = 7692;
+gapRows[119].v = 999999;
+const gap = rate(gapRows);
+assert.equal(gap.coveredHours, 119);
+assert.equal(gap.complete, false);
+assert.equal(gap.volume, null);
+assert.equal(gap.hourlyVolume, null);
+assert.equal(gap.estimatedHourlyVolume, 7692 / 119);
+assert.equal(context.mooncakeFormatMarketHistoryVolumeRate(gap), '64.64');
+assert.equal(rate([...gapRows, ...gapRows]).estimatedHourlyVolume, gap.estimatedHourlyVolume);
+assert.equal(rate(full.filter((_,i) => i < 5 || i > 10)).estimatedHourlyVolume, 8400, '95% coverage can be estimated');
+assert.equal(rate(full.filter((_,i) => i < 5 || i > 11)).estimatedHourlyVolume, null, 'do not extrapolate a longer outage');
+assert.equal(rate(hourlyRows(0,119)).estimatedHourlyVolume, null, 'incomplete data cannot prove zero trades');
+assert.equal(rate(full.slice(0,24)).estimatedHourlyVolume, null);
+const recovered = rate([...gapRows, {...full[99], v: 108}]);
+assert.equal(recovered.hourlyVolume, 65, 'when the gap is filled, use the complete 120 hours again');
+assert.equal(context.mooncakeFormatMarketHistoryVolumeRate(recovered), '65');
 assert.equal(rate(full.slice(1)).hourlyVolume, 8400, 'one late sample must not hide the last complete five-day window');
 assert.equal(rate(full.slice(1)).endTime, full[1].time * 1000, 'the displayed cutoff stays at the actual latest sample');
 assert.equal(rate(full.slice(3)).hourlyVolume, 8400, 'multiple delayed samples retain a dated complete window');
@@ -74,7 +94,7 @@ assert.equal(rate([...full, { ...full[0], time: full[0].time + 30, v: 8500 }]).v
     'a newer snapshot of the same hour replaces the old one');
 assert.equal(rate([...full, { time: now / 1000 + 1, v: 9e9 }, { time: now / 1000 - 120 * 3600, v: 9e9 }]).volume,
     1008000, 'future and lower-boundary snapshots are outside the rolling interval');
-for (const invalid of [null, undefined, '', -1, Infinity, NaN]) {
+for (const invalid of [null, undefined, '', '   ', false, -1, Infinity, NaN]) {
     const broken = hourlyRows(8400); broken[30].v = invalid;
     assert.equal(rate(broken).complete, false, `invalid volume ${invalid} is not a zero-volume hour`);
 }
@@ -88,6 +108,12 @@ assert.equal(JSON.parse(JSON.stringify(enriched)).hourlyVolume5d.volume, 1008000
 assert.equal(enriched[1].volume, 24 * 8400, 'existing 1d window remains unchanged');
 assert.equal(enriched[3].volume, 72 * 8400, 'existing 3d window remains unchanged');
 assert.equal(enriched[7].volume, 168 * 8400, 'existing 7d window remains unchanged');
+const singleTrade = context.processMarketHistory(sparse);
+for (const days of [1, 3, 7]) {
+    assert.equal(singleTrade[days].turnover, 520, 'one sale at 520 must contribute exactly 520');
+    assert.equal(singleTrade[days].avgPrice, 520, 'a fixed offset must not inflate the average price');
+}
+assert.equal(context.processMarketHistory(hourlyRows(0))[1].turnover, 0);
 const card = context.mooncakeBuildMarketHistoryCardHtml('/items/milk', 0, enriched);
 assert.match(card, /5d 时均量/);
 assert.match(card, /rowspan="3"/);
@@ -100,16 +126,70 @@ assert.match(context.mooncakeBuildMarketHistoryHourlyVolumeTooltip(enriched), /1
 assert.match(context.mooncakeBuildMarketHistoryHourlyVolumeTooltip(enriched), /数据截至：/);
 assert.match(context.mooncakeBuildMarketHistoryHourlyVolumeTooltip({ hourlyVolume5d: rate(full.slice(3)) }), /行情更新延迟/);
 assert.match(context.mooncakeBuildMarketHistoryHourlyVolumeTooltip({ hourlyVolume5d: rate(full.filter((_, i) => i !== 67)) }), /119\/120/);
+const gapWindows = context.processMarketHistory(gapRows);
+for (const compact of [false, true]) {
+    const html = context.mooncakeBuildMarketHistoryCardHtml('/items/kraken_fang', 0, gapWindows, '', { compact });
+    assert.match(html, />64\.64</);
+    assert.doesNotMatch(html, /≈/);
+}
+assert.match(context.mooncakeBuildMarketHistoryHourlyVolumeTooltip(gapWindows), /估算值.*119\/120.*含零成交/);
+const incomplete = { hourlyVolume5d: rate(full.slice(0, 24)) };
+assert.match(context.mooncakeBuildMarketHistoryHourlyVolumeTooltip(incomplete), /数据不足/);
 const fresh = context.mooncakeIsMarketHistoryCacheFresh;
 assert.equal(fresh({ timestamp: now, windows: enriched }, now + 299999), true);
 assert.equal(fresh({ timestamp: now, windows: enriched }, now + 300000), false);
-const incomplete = { hourlyVolume5d: rate(full.slice(0, 24)) };
+assert.equal(fresh({ timestamp: now, windows: gapWindows }, now + 30000), false);
+assert.equal(fresh({ timestamp: now, windows: {hourlyVolume5d:{...gap, windowMode:'latest-hour'}} }), false,
+    'do not reuse caches that dropped a five-day rate for a single missing hour');
 assert.equal(fresh({ timestamp: now, windows: incomplete }, now + 29999), true);
 assert.equal(fresh({ timestamp: now, windows: incomplete }, now + 30000), false,
     'incomplete history must not remain a five-minute cache hit');
 assert.equal(fresh({ timestamp: now, windows: { hourlyVolume5d: { complete: true } } }), false,
     'cached browser-clock calculations must be invalidated after upgrade');
 assert.equal(fresh({ timestamp: now + 1, windows: enriched }), false, 'clock rollback must not extend cache lifetime');
+
+// Each browser tab can change the stored snapshot. Failed writes must not
+// quietly promote the attempted value to a persisted entry.
+{
+    let raw = JSON.stringify({ milk: { price: 10 } }), parses = 0, flush;
+    const disk = vm.createContext({
+        mooncakeHistorySnapshot: null,
+        MOONCAKE_MARKET_HISTORY_CACHE_KEY: 'history',
+        MOONCAKE_MARKET_HISTORY_TTL: 300000,
+        MOONCAKE_MARKET_HISTORY_MAX_ENTRIES: 80,
+        MOONCAKE_MARKET_HISTORY_MEMORY_CACHE: new Map(),
+        MOONCAKE_MARKET_HISTORY_DETAIL_MEMORY_CACHE: new Map(),
+        mooncakeMarketHistoryPendingWrites: null, mooncakeMarketHistoryWriteTimer: 0,
+        localStorage: { getItem: () => raw, setItem() { throw Error('quota'); } },
+        JSON: { stringify: JSON.stringify, parse(text) { parses++; return JSON.parse(text); } },
+        setTimeout(fn) { flush = fn; return 1; }
+    });
+    for (const name of ['mooncakeReadMarketHistoryCache', 'mooncakeWriteMarketHistoryCache',
+        'mooncakeIsMarketHistoryCacheFresh', 'mooncakeMarketHistoryCacheKey', 'mooncakeGetCachedMarketHistory',
+        'mooncakeSetCachedMarketHistory', 'mooncakeSetBoundedMapEntry']) {
+        const start = source.indexOf('    function ' + name + '(');
+        assert(start >= 0);
+        vm.runInContext(source.slice(start, source.indexOf('\n    }', start) + 6), disk);
+    }
+    const read = disk.mooncakeReadMarketHistoryCache;
+    assert.equal(read().milk.price, 10);
+    assert.equal(read().milk.price, 10);
+    assert.equal(parses, 1);
+    raw = JSON.stringify({ milk: { price: 11 } });
+    assert.equal(read().milk.price, 11);
+    disk.mooncakeSetCachedMarketHistory('/items/milk', 0, enriched);
+    flush();
+    assert.equal(read()['/items/milk|0'], undefined);
+    assert.equal(disk.mooncakeGetCachedMarketHistory('/items/milk', 0), enriched);
+    disk.MOONCAKE_MARKET_HISTORY_MEMORY_CACHE.clear();
+    assert.equal(disk.mooncakeGetCachedMarketHistory('/items/milk', 0), null);
+    raw = '{';
+    assert.equal(Object.keys(read()).length, 0);
+    raw = JSON.stringify({ '/items/milk|0': { timestamp: Date.now(), windows: enriched } });
+    assert.equal(disk.mooncakeGetCachedMarketHistory('/items/milk', 0).hourlyVolume5d.hourlyVolume, 8400);
+    raw = null;
+    assert.equal(Object.keys(read()).length, 0);
+}
 
 // Run the real fetch path against a local response and then its warm cache.
 let requests = 0;
@@ -122,8 +202,9 @@ Object.assign(context, {
     mooncakeGetCachedMarketHistoryTimeline: (hrid, level) => timelines.get(hrid + level),
     mooncakeSetCachedMarketHistoryTimeline: (hrid, level, timeline) => timelines.set(hrid + level, timeline),
     mooncakeReadJsonResponse: async response => response.json(),
-    fetch: async url => {
+    fetch: async (url, options) => {
         requests++;
+        assert.equal(options.cache, requests === 1 ? 'default' : 'no-store');
         assert.equal(new URL(url).searchParams.get('days'), '7', 'reuse the existing seven-day request');
         return { ok: true, json: async () => ({ '/items/milk': { 0: full } }) };
     }
@@ -134,6 +215,8 @@ const warm = await context.fetchMarketHistories('/items/milk', 0, 7, { includeTi
 assert.equal(first['/items/milk'][0].hourlyVolume5d.hourlyVolume, 8400);
 assert.equal(warm['/items/milk'][0].hourlyVolume5d.hourlyVolume, 8400);
 assert.equal(requests, 1, 'the new metric must not add another request on a cache hit');
+await context.fetchMarketHistories('/items/milk', 0, 7, { force: true });
+assert.equal(requests, 2, 'a manual refresh bypasses both plugin and browser caches');
 console.log('Market hourly volume checks passed: 120-hour coverage, zero/rare trades, duplicates, boundaries, cache and card output.');
 
 if (process.argv.includes('--live')) {
@@ -148,9 +231,22 @@ if (process.argv.includes('--live')) {
     const response = await fetch(endpoint + '?item_id=' + encodeURIComponent(itemHrid) + '&variant=0&days=7', { signal: AbortSignal.timeout(8000) });
     assert(response.ok, `API status ${response.status}`);
     const json = await live.mooncakeReadJsonResponse(response);
-    const actual = live.mooncakeGetMarketHistoryHourlyVolume(json[itemHrid][0]);
-    assert(actual.complete, 'live response supplies all 120 hourly buckets');
-    console.log(`Live ${itemHrid} sample: ${actual.coveredHours} hours, ${actual.volume} units, ${format(actual.hourlyVolume)} /h; as of ${new Date(actual.endTime).toISOString()}.`);
+    const rows = json[itemHrid][0];
+    const actual = live.mooncakeGetMarketHistoryHourlyVolume(rows);
+    const latestHour = Math.floor(actual.endTime / 3600000);
+    const byHour = new Map();
+    for (const r of [...rows].sort((a,b) => a.time-b.time)) {
+        const hour = Math.floor(r.time/3600);
+        if (hour > latestHour-120 && hour <= latestHour && r.time*1000 <= actual.endTime) byHour.set(hour, r.v);
+    }
+    const samples = [...byHour.values()].filter(v => Number.isFinite(v) && v >= 0);
+    assert.equal(actual.coveredHours, samples.length);
+    assert.equal(actual.complete, samples.length === 120);
+    const text = context.mooncakeFormatMarketHistoryVolumeRate(actual);
+    assert.notEqual(text, '—', 'public response does not contain enough observations');
+    assert.equal(actual.hourlyVolume ?? actual.estimatedHourlyVolume, samples.reduce((sum,v)=>sum+v,0)/samples.length);
+    assert.doesNotMatch(text, /≈/);
+    console.log(`Live ${itemHrid}: ${actual.coveredHours}/120 hours, ${text} /h.`);
 }
 
 if (process.argv.includes('--serve')) {

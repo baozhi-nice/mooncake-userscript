@@ -29,7 +29,14 @@ if (!version) {
   throw new Error('Unable to read @version from src/header.js.');
 }
 
-const result = await minify(source, {
+// Keep CSS newlines and selector whitespace. Skip escaped templates and
+// complex interpolations so indentation inside a JS expression is untouched.
+const releaseSource = source.replace(
+  /^(\s*(?:style|fabStyle)\.textContent = `)([^`\\]*)(`;)/gm,
+  (original, start, css, end) => css.replace(/\$\{[\w$]+\}/g, '').includes('${')
+    ? original : start + css.replace(/\n[ \t]+/g, '\n') + end
+);
+const result = await minify(releaseSource, {
   compress: {
     passes: 2,
   },

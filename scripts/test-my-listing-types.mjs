@@ -211,8 +211,9 @@ assert.equal(
     'the tooltip must retain the full source timestamp and accept legacy millisecond caches'
 );
 assert.match(source, /mooncakeSetMarketDataUpdateTimestamp\(\s*q7Snapshot\.sourceTimestamp,\s*MOONCAKE_MARKET_DATA_UPDATE_SOURCE_Q7\s*\)/, 'Q7 must expose its source timestamp, not fetchedAt');
-assert.match(source, /mooncakeSetMarketDataUpdateTimestamp\(\s*data\.timestamp,\s*MOONCAKE_MARKET_DATA_UPDATE_SOURCE_PUBLIC\s*\)/, 'the public market response timestamp must be retained');
-assert.match(source, /mooncakeSetMarketDataUpdateTimestamp\(\s*mwiToolsMarket\.timestamp,\s*MOONCAKE_MARKET_DATA_UPDATE_SOURCE_MWI_TOOLS\s*\)/, 'the MWITools cache source timestamp must be retained');
+assert.match(source, /mooncakeInstallMarketBase\(data, MOONCAKE_MARKET_DATA_UPDATE_SOURCE_PUBLIC\)/, 'the public market response must carry its source');
+assert.match(source, /mooncakeInstallMarketBase\(mwiToolsMarket, MOONCAKE_MARKET_DATA_UPDATE_SOURCE_MWI_TOOLS\)/, 'the MWITools cache must carry its source');
+assert.match(source, /function mooncakeInstallMarketBase\(data,[\s\S]*?const timestamp = mooncakeNormalizeMarketDataUpdateTimestamp\(data\.timestamp\);[\s\S]*?mooncakeSetMarketDataUpdateTimestamp\(timestamp, source\)/, 'the accepted snapshot must retain its source timestamp');
 assert.match(source, /controlHost\.prepend\(time\)/, 'the update time must appear before the existing My Listings filters');
 assert.match(source, /if \(time\.textContent !== textContent\) time\.textContent = textContent;/, 'an unchanged timestamp must not create a self-triggering mutation loop');
 assert.match(source, /MOONCAKE_MY_LISTINGS_MARKET_UPDATE_ATTR}[\s\S]{0,180}?\.join\(','\)/, 'the timestamp node must be ignored by My Listings mutation subscribers');

@@ -225,3 +225,41 @@ console.log('PASS target hourly filters respond to cost dependencies and retain 
     assert.equal(incomplete.complete, false, 'a tooltip comparison must not mark an uncalculated route as complete');
 }
 console.log('PASS tooltip refinement comparisons track their own shard quotes without completing unknown routes');
+
+{
+    const { context: c, update } = createMarketDependencyHarness(candidate);
+    const ordinary = '/items/equipment', refined = ordinary + '_refined';
+    const reads = { mirror: 0, relation: 0, carryover: 0 };
+    for (const [name, key] of [['mooncakeResolveGenericMirrorUnitCost', 'mirror'],
+        ['mooncakeGetRefinementActionForItem', 'relation'], ['mooncakeCalculateRefinementCarryoverCost', 'carryover']]) {
+        const resolve = c[name];
+        c[name] = (...args) => { reads[key]++; return resolve(...args); };
+    }
+    const build = (item, market = c.getMarketData(), traditionalOnly = false) =>
+        c.mooncakeBuildGenericEnhancementRouteCandidates(item, 20, market, traditionalOnly).mirrorTemplates;
+    assert.equal(build(refined, undefined, true).length, 0);
+    assert.deepEqual(reads, { mirror: 0, relation: 0, carryover: 0 });
+    assert.equal(build(ordinary).length, 8);
+    assert.deepEqual(reads, { mirror: 1, relation: 0, carryover: 0 });
+    const initial = build(refined);
+    assert.equal(initial.length, 8);
+    assert.equal(build(refined), initial);
+    assert.deepEqual(reads, { mirror: 2, relation: 1, carryover: 1 });
+    const dependencies = c.mooncakeMarketPricingDependencies.get(refined).dependencies;
+    for (const key of ['/items/philosophers_mirror', '/items/mirror_input', '/items/refining_crystal']) assert(dependencies.has(key));
+    update('/items/mirror_input', 1e6);
+    const cheaper = build(refined);
+    assert(cheaper.every(template => template.mirrorUnitCost < initial[0].mirrorUnitCost));
+    c.player = { ...c.player, drink_concentration_bonus: 20, conservation: 8 };
+    assert(build(refined)[0].mirrorUnitCost < cheaper[0].mirrorUnitCost, 'a different profile must reprice the mirror');
+    assert.deepEqual(reads, { mirror: 4, relation: 3, carryover: 3 });
+    const foreign = copy(c.getMarketData());
+    delete foreign.marketData['/items/philosophers_mirror'];
+    delete foreign.marketData['/items/mirror_input'];
+    assert.equal(build(refined, foreign).length, 0);
+    assert.deepEqual(reads, { mirror: 5, relation: 4, carryover: 3 });
+    c.mooncakeBuildFixedMirrorFlow = () => null;
+    assert.equal(build(refined, copy(c.getMarketData())).length, 0);
+    assert.deepEqual(reads, { mirror: 5, relation: 5, carryover: 3 }, 'invalid flows must not request mirror prices or shards');
+}
+console.log('PASS mirror and carryover prices resolve once per candidate build and stay scoped to the market and profile');

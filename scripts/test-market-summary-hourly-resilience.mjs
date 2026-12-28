@@ -27,7 +27,9 @@ assert.match(
 
 const scaffoldIndex = summaryRenderer.indexOf('mooncakeRenderMarketplaceSummaryHourlyWagePlaceholders(');
 const noDataRetryIndex = summaryRenderer.indexOf('if (!marketData) {', scaffoldIndex);
-const prewarmIndex = summaryRenderer.indexOf('Promise.all([...new Set(prewarmItemHrids)]', scaffoldIndex);
+const prewarmIndex = summaryRenderer.indexOf('mooncakeScheduleSummaryRows(', scaffoldIndex);
+const scheduler = source.slice(source.indexOf('function mooncakeScheduleSummaryRows('), summaryStart);
+assert.match(scheduler, /prewarmEnhancelateLevels\(/);
 assert.ok(scaffoldIndex >= 0, 'desktop summary renderer must render the column shell');
 assert.ok(noDataRetryIndex > scaffoldIndex, 'missing market data must retain the already-rendered column shell');
 assert.ok(prewarmIndex > scaffoldIndex, 'the worker prewarm must run after the shell is visible');
@@ -37,7 +39,7 @@ assert.match(
     'missing market data must schedule a bounded recovery pass'
 );
 assert.match(
-    summaryRenderer,
+    scheduler,
     /if \(renderGeneration === _summaryRenderGeneration\) \{[\s\S]{0,240}?return;[\s\S]{0,1800}?scheduleMarketplaceSummaryHourlyWageRefresh\(\{ force: true \}\)/,
     'a completed stale prewarm must wake the newest summary renderer'
 );
@@ -78,7 +80,7 @@ if (process.argv.includes('--serve')) {
         'mooncakeRenderMarketplaceSummaryHourlyWagePlaceholders', 'mooncakeClearMarketplaceSummaryHourlyWageDataRetry',
         'mooncakeScheduleMarketplaceSummaryHourlyWageDataRetry', 'mooncakeRemoveMarketplaceSummaryHourlyWageColumns',
         'mooncakeRemoveMarketplaceInlineHourlyWages', 'clearMarketplaceSummaryHourlyWageColumns',
-        'mooncakeGetMarketplaceNativePriceText', 'addHourlyWageToMarketplaceSummary',
+        'mooncakeGetMarketplaceNativePriceText', 'addHourlyWageToMarketplaceSummary', 'mooncakeScheduleSummaryRows',
         'mooncakeAddInlineHourlyWageToMarketplaceSummary', 'mooncakeEnsureMarketplaceInlineHourlyWage',
         'mooncakeSetMarketplaceInlineHourlyWage', 'mooncakeGetMarketplaceInlineMetricLabel',
         'mooncakeGetMarketplaceInlineMetricTitle', 'mooncakeRenderMarketplaceInlineHourlyMetric'

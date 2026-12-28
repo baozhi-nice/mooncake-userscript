@@ -11,7 +11,10 @@ export async function nativeItemFixture(bundlePath) {
         if (start < 0 || end < 0) throw new Error(`Unsupported game bundle: ${from}`);
         return bundle.slice(start, end);
     }
-    const item = slice('class Tr extends', 'var wr=');
+    // The runestone client renamed the minified imports. Keep both official
+    // Item implementations intact and adapt only our local test doubles.
+    const runestoneBuild = bundle.includes('class Qr extends s.a.Component{constructor(e){super(e),this.handleItemClicked=');
+    const item = runestoneBuild ? slice('class Qr extends', 'var Kr=') : slice('class Tr extends', 'var wr=');
     const factory = slice('getLearnAbilityBookHandler(e){', 'renderFoolStoneItem(');
     return String.raw`
 const s = {a: React};
@@ -34,7 +37,7 @@ const Qi = {isCharacterMarketRestricted: () => false};
 const te = {checkLevelRequirements: skills => skills.get('allowed') !== false};
 const Xr = {isItemAlchemizable: () => true}, Tn = {isItemEnhanceable: item => F.isEquipment(item.itemHrid)};
 const Or = 'inline', kr = 'small', Sr = 'large';
-const vn = {a: new Proxy({}, {get: (_, name) => 'Item_' + name + '__fixture'})};
+const itemStyles = {a: new Proxy({}, {get: (_, name) => 'Item_' + name + '__fixture'})};
 const xr = props => React.createElement(React.Fragment, null, props.children,
     props.open ? ReactDOM.createPortal(React.createElement('div', {role:'dialog', className:'native-menu'},
         props.content, React.createElement('button', {onClick:props.onClose}, '关闭菜单')), document.body) : null);
@@ -45,8 +48,12 @@ const translate = key => ({'item.equip':'装备', 'item.enhance':'强化', 'item
     'item.viewMarketplace':'前往市场', 'item.linkToChat':'链接到聊天', 'item.openItemDictionary':'打开物品词典',
     'item.favoriteOrLock':'最爱 / 锁定', 'item.sellFor':'卖出', 'item.confirmSellFor':'确认卖出',
     'item.all':'全部', 'item.cannotDuringCombat':'战斗中不可用', 'item.levelNotMet':'等级不足'}[key] || key.replace('itemNames.', ''));
+${runestoneBuild
+    ? 'const vn=Js, gs=Qi, ht=dt, Un=itemStyles, Fs=_s, Vr=Or, Wr=kr, zr=Sr, Re=Be, qr=xr, Rr=yr, _o=Xr, Yn=Tn;'
+    : 'const vn=itemStyles;'}
 ${item}
-const wr = React.memo(props => React.createElement(Tr, {...props, t:translate}));
+const wr = React.memo(props => React.createElement(${runestoneBuild ? 'Qr' : 'Tr'}, {...props, t:translate}));
+${runestoneBuild ? 'const Kr=wr;' : ''}
 class FixtureInventory {
     constructor(items) {
         this.props = {characterItemMap: items, characterItemMarkDict: {},

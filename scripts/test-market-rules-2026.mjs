@@ -38,6 +38,41 @@ vm.runInNewContext(`
 `, sandbox, { filename: 'mooncake-market-rules.js' });
 
 const { unitTiers, binGap, snap } = sandbox.marketRules;
+vm.runInContext([
+    extractFunction('mooncakeOrderPriceAfterAction'), extractFunction('mooncakeReadOrderPriceDraft'),
+    extractFunction('getPriceTier')
+].join('\n'), sandbox);
+const adjust = (price, action, level = 12, min = 2) =>
+    sandbox.mooncakeOrderPriceAfterAction(price, action, level, { min, max: 1e12 });
+const actions = ['/2', '-10', '-5', '+5', '+10', '*2'];
+assert.deepEqual(actions.map(action => adjust(1500e6, action)), [750e6,1250e6,1375e6,1650e6,1800e6,3000e6]);
+assert.deepEqual(actions.map(action => adjust(1400e6, action)), [700e6,1160e6,1275e6,1530e6,1680e6,2800e6]);
+assert.equal(adjust(sandbox.mooncakeReadOrderPriceDraft('952M'), '/2'), 472e6);
+assert.equal(adjust(sandbox.mooncakeReadOrderPriceDraft((32.8).toLocaleString()+'M'), '*2'), 65e6);
+assert.equal(adjust(799e9, '*2'), 1e12);
+assert.equal(adjust(1200, '+3'), 1275);
+assert.equal(adjust(1200, '-7'), 1060);
+assert.equal(adjust(1200, '*1.5'), 1800);
+assert.equal(adjust(1500, '/1.25'), 1200);
+assert.equal(adjust(1500, '/0'), null);
+assert.equal(adjust(1500, '+3.5'), null);
+assert.equal(adjust(2, '-10'), 2);
+assert.equal(adjust(5, '/2', 0), 2);
+assert.equal(adjust(1150, '/2', 12, 1011), 1020);
+assert.equal(adjust(1100, '-10', 12, 1011), 1020);
+assert.equal(adjust(0, '+5'), null);
+assert.equal(adjust(NaN, '*2'), null);
+for (const level of [0, 1, 12, 20]) {
+    for (const start of [2, 99, 100, 200, 400, 800, 1000, 1200, 1500, 2400, 7500, 9000, 1e6, 1.5e9, 1e12]) {
+        for (const steps of [5, 10, -5, -10]) {
+            let price = start;
+            for (let i=0; i<Math.abs(steps); i++) {
+                price = Math.min(1e12, sandbox.getPriceTier(price, steps>0 ? 'up' : 'down', level));
+            }
+            assert.equal(adjust(start, (steps>0?'+':'')+steps, level), price);
+        }
+    }
+}
 assert.deepEqual(
     Array.from(unitTiers, pair => Array.from(pair)),
     [[12, 4], [15, 5], [18, 6], [24, 8], [30, 10], [36, 12], [48, 16], [60, 20], [75, 25], [90, 30]],

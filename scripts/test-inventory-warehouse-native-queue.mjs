@@ -45,6 +45,15 @@ assert.equal(next[0].previewKey,records[0].previewKey, 'enhancement must preserv
 assert.equal(next[0].item.hash,upgraded.hash);
 assert.equal(next[0].enhancementLevel,4);
 
+// The current hat can drop into the same stack as a queued hat. Both
+// actions keep their own slot, while repeated material requirements merge.
+const twoHats = level => collect({sourceQueue: {...section.sourceQueue, equipment: [
+    { ...equipment, enhancementLevel: level }, { ...equipment, actionKey: 'id:101', actionIndexes: [1] }
+]}}, [hat, upgraded, cloth, mirror]);
+assert.deepEqual(Array.from(twoHats(3), row => row.previewKey), Array.from(twoHats(4), row => row.previewKey),
+    'reaching a queued enhancement level cannot move any card');
+assert.equal(twoHats(3).length, 4);
+
 const missing = collect(section, [item('/items/hat',3,0), cloth]);
 assert.equal(missing[0].available,false);
 assert.equal(missing[0].item.count,0, 'never fabricate inventory availability');
@@ -82,6 +91,74 @@ assert.equal(collect({...handoffSection,sourceQueue:{...handoffSection.sourceQue
     'without an action hash do not enable native actions using a guessed identity');
 assert.equal(collect(null,fullInventory).length,0);
 assert.equal(collect({sourceQueue:{equipment:[],protection:[],materials:[]}},fullInventory).length,0);
+
+// Use the production action reducer and a clock that can run through an
+// entire attempt without any React poll, as happens in incremental mode.
+{
+    let now = 1000, timerId = 0;
+    const pending = new Map();
+    const c = vm.createContext({
+        Date: { now: () => now },
+        setTimeout(fn, ms) { pending.set(++timerId, { fn, at: now + ms }); return timerId; },
+        clearTimeout(id) { pending.delete(id); },
+        getEnhancementCosts: () => [{ itemHrid: cloth.itemHrid }],
+        mooncakeIsEnhancementInventoryWarehouseEnabled: () => true,
+        mooncakeScheduleWarehouseRender() {}, mooncakeScheduleCharacterStateSync() {},
+        mooncakeSyncActionGear() {},
+        mooncakeScheduleEnhancementStopReminder() {}, updateMooncakeEnhanceSnapshotFromAction() {},
+        MOONCAKE_WAREHOUSE_SECTION_QUEUE: 'queue', mooncakeWarehouseQueuePlan: null,
+        itemDetailMap: {}, characterInventoryItems: [hat, cloth, mirror]
+    });
+    const block = (from, to) => source.slice(source.indexOf(from), source.indexOf(to, source.indexOf(from)));
+    vm.runInContext([
+        block('    let mooncakeCharacterActions =', '    let mooncakeWarehouseInventoryStateSignature'),
+        block('    function mooncakeGetCharacterActionKey(', '    const selectedEnhancements'),
+        block('    function parseMooncakeEnhanceItemHash(', '    function updateMooncakeEnhanceSnapshotFromAction('),
+        block('    function mooncakeWarehouseBuildQueueRecords(', '    function mooncakeWarehouseCompareSort('),
+        ...functions.map(name => block(`    function ${name}(`, '\n    function '))
+    ].join('\n'), c);
+    const advance = ms => {
+        now += ms;
+        for (const [id, timer] of pending) if (timer.at <= now) {
+            pending.delete(id);
+            timer.fn();
+        }
+    };
+    const first = { id: 100, actionHrid: '/actions/enhancing/enhance', ordinal: 0,
+        primaryItemHash: hat.hash, secondaryItemHash: mirror.hash, isDone: false };
+    const second = { ...first, id: 101, ordinal: 1, primaryItemHash: item('/items/boots', 0).hash };
+    const read = () => c.mooncakeWarehouseGetQueuePreviewRecords({ sourceQueue: c.mooncakeWarehouseGetQueuePlan() });
+    c.mooncakeReplaceCharacterActions([first, second], 'websocket-init');
+    const cardKeys = () => Array.from(read(), row => row.previewKey);
+    const originalKeys = cardKeys();
+    assert.equal(originalKeys.length, 4);
+    let before = hat;
+    for (const level of [4, 3, 0, 1, 3]) {
+        const after = item(hat.itemHrid, level);
+        c.mooncakeApplyCompletedCharacterAction({ ...first, primaryItemHash: before.hash },
+            [{ ...before, count: 0 }, after]);
+        c.characterInventoryItems = [after, cloth, mirror];
+        assert.deepEqual(cardKeys(), originalKeys);
+        advance(4500);
+        assert.deepEqual(cardKeys(), originalKeys, 'the result handoff must not evict a running equipment card');
+        assert.equal(read()[0].item.hash, after.hash);
+        assert.equal(read()[0].allowLevelReconcile, false);
+        assert.equal(read()[0].available, true);
+        before = after;
+    }
+    c.mooncakeReplaceCharacterActions([{ ...first, primaryItemHash: null }, second], 'react');
+    assert.deepEqual(cardKeys(), originalKeys, 'a partial same-ID action snapshot keeps the active equipment');
+    c.mooncakeApplyCompletedCharacterAction(first, []);
+    c.mooncakeMergeCharacterActionUpdates([{ id: 100, isDone: true }], 'websocket-actions');
+    assert.deepEqual(cardKeys(), originalKeys.slice(1));
+    c.mooncakeApplyCompletedCharacterAction(first, [upgraded]);
+    advance(4500);
+    assert.deepEqual(cardKeys(), originalKeys.slice(1), 'a late result cannot resurrect a cancelled action');
+    c.mooncakeApplyCompletedCharacterAction({ ...second, isDone: true }, []);
+    advance(4500);
+    assert.equal(read().length, 0, 'a terminal action does not persist without further packets');
+    assert.equal(pending.size, 0, 'the result timer is not a poller');
+}
 
 // Native category views have no custom layout root. Hiding the inventory must
 // retain its visibility observer; an unmounted inventory must clean up instead.

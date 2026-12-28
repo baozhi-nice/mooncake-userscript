@@ -10,6 +10,10 @@ import { createProbabilityTaskState, probabilityTaskFunctionNames } from './prob
 
 const math = create(all);
 const projectRoot = new URL('../../', import.meta.url);
+const riskFixture = new vm.Script(
+    await readFile(new URL('../fixtures/traditional-enhancement-risk.js', import.meta.url), 'utf8'),
+    { filename: 'traditional-enhancement-risk.js' }
+);
 export const baseParameters = {
     enhancing_level: 156, laboratory_level: 8, enhancer_bonus: 8.4,
     enhancers_top_speed: 15.02, enhancers_bottom_speed: 15.02, glove_bonus: 15.02,
@@ -55,7 +59,7 @@ export function createEnhancementHarness(version) {
         mooncakeTraditionalEnhancementRiskCostCache: new Map(), mooncakeEnhancementRouteCandidateCache: new Map(),
         mooncakeEnhancementRoutePairCache: new Map(), mooncakeVirtualRivalHourlyCache: new Map(),
         mooncakeEnhancementRoutePrewarmState: new Map(), mooncakeMyListingsHourlyRevision: 0,
-        mooncakeCharacterRefreshTimer: 0, mooncakeCharacterCalcSignature: 'fixture-character',
+        mooncakeCharacterRefreshTimer: 0, mooncakeCharacterCalcSignature: 'fixture-character', mooncakeEnhancementParamsOverride: null,
         mooncakeCharacterPendingVirtualBuffRefresh: false,
         mooncakePlayerEnhanceParamsCacheKey: '', mooncakePlayerEnhanceParamsCacheItemDetailMap: null,
         mooncakePlayerEnhanceParamsCache: null, itemDetailMap: {},
@@ -78,19 +82,27 @@ export function createEnhancementHarness(version) {
     });
     const names = [
         'mooncakeSetBoundedMapEntry', 'cacheEnhancelateResult', 'cacheMooncakeExactEnhancelateResult',
-        'mooncakeCacheTraditionalEnhancementRisk', 'mooncakeClearTraditionalEnhancementRiskPriceCaches',
+        'mooncakeClearTraditionalEnhancementRiskPriceCaches',
         'mooncakeClearTraditionalEnhancementRiskCaches', 'mooncakeClearEnhancementRouteCache',
         'mooncakeClearEnhancementRoutePrewarmState', 'mooncakeClearEnhancementCalculationCaches',
         'buildEnhancelateCacheKey', 'Enhancelate', 'mooncakeEnhancelateExactLevel',
         'calcEnhancingSecondsPerAction', 'calcEnhancingTimeSeconds',
         'mooncakeGetEnhanceSimulationProfiles', 'mooncakeBuildEnhancePanelPricingContext',
-        'mooncakeScheduleCharacterDependentRefresh', 'mooncakeRefreshEnhancingCommunityBuffCalculations',
-        'mooncakeBuildTraditionalEnhancementRiskModel', 'mooncakeBuildTraditionalEnhancementRiskEntry',
-        'mooncakeTraditionalRiskClamp', 'mooncakeTraditionalRiskMatrixVector', 'mooncakeTraditionalRiskRowMatrix',
-        'mooncakeTraditionalRiskMatrixMultiply', 'mooncakeTraditionalRiskInvert',
-        'mooncakeTraditionalRiskBuildSystem', 'mooncakeTraditionalRiskActionCdf',
-        'mooncakeTraditionalRiskFindActionQuantile'
+        'mooncakeScheduleCharacterDependentRefresh', 'mooncakeRefreshEnhancingCommunityBuffCalculations'
     ];
+    // Released baselines must run their original model, independently of the fixture.
+    if (version.functions.has('mooncakeBuildTraditionalEnhancementRiskEntry')) {
+        names.push(
+            'mooncakeCacheTraditionalEnhancementRisk',
+            'mooncakeBuildTraditionalEnhancementRiskModel', 'mooncakeBuildTraditionalEnhancementRiskEntry',
+            'mooncakeTraditionalRiskClamp', 'mooncakeTraditionalRiskMatrixVector', 'mooncakeTraditionalRiskRowMatrix',
+            'mooncakeTraditionalRiskMatrixMultiply', 'mooncakeTraditionalRiskInvert',
+            'mooncakeTraditionalRiskBuildSystem', 'mooncakeTraditionalRiskActionCdf',
+            'mooncakeTraditionalRiskFindActionQuantile'
+        );
+    } else {
+        riskFixture.runInContext(context);
+    }
     names.push(...marketPricingFunctionNames.filter(name => version.functions.has(name)));
     names.push(...probabilityTaskFunctionNames.filter(name => version.functions.has(name)));
     if (version.functions.has('mooncakeSolveEnhancement')) {

@@ -128,7 +128,11 @@
         enhancers_top_level: 12,
         enhancers_bottom_level: 12,
         necklace_level: 7,
+        glove_hrid: '/items/enchanted_gloves',
         glove_level: 15,
+        belt_hrid: '',
+        belt_level: 0,
+        talismans: [],
         chance_cape_type: 'refined',
         chance_cape_level: 8,
         drink_pouch_level: 12,
@@ -155,7 +159,10 @@
         enhancers_top_level: 'better-loot-tracker-enhancers-top-level',
         enhancers_bottom_level: 'better-loot-tracker-enhancers-bottom-level',
         necklace_level: 'better-loot-tracker-necklace-level',
+        glove_hrid: 'better-loot-tracker-glove-hrid',
         glove_level: 'better-loot-tracker-glove-level',
+        belt_hrid: 'better-loot-tracker-belt-hrid',
+        belt_level: 'better-loot-tracker-belt-level',
         chance_cape_type: 'better-loot-tracker-chance-cape-type',
         chance_cape_level: 'better-loot-tracker-chance-cape-level',
         drink_pouch_level: 'better-loot-tracker-drink-pouch-level',
@@ -405,6 +412,102 @@
         select.value = [...select.options].some(option => option.value === wantedValue) ? wantedValue : '';
     }
 
+    function mooncakeReadVirtualGearControls(root) {
+        const read = key => root.querySelector('#' + MOONCAKE_VIRTUAL_PROFILE_CONTROL_IDS[key]).value;
+        const talismans = [];
+        for (const stone of root.querySelectorAll('[data-mooncake-stone]')) {
+            if (stone.hidden) continue;
+            const lines = [];
+            for (const select of stone.querySelectorAll('[data-mooncake-affix]')) {
+                const hrid = select.value;
+                if (!hrid || lines.some(line => line.hrid === hrid)) continue;
+                lines.push({ hrid, grade: Number(select.nextElementSibling.value) || 1 });
+            }
+            talismans.push(lines);
+        }
+        return {
+            glove_hrid: read('glove_hrid') || DEFAULT_VIRTUAL_CONFIG.glove_hrid,
+            glove_level: Math.min(20, Math.max(-1, parseInt(read('glove_level'), 10) || 0)),
+            belt_hrid: read('belt_hrid'),
+            belt_level: Math.min(20, Math.max(0, parseInt(read('belt_level'), 10) || 0)),
+            talismans
+        };
+    }
+
+    function mooncakeRefreshVirtualGearControls(root = document, values = null, editing = false) {
+        const editor = root.querySelector('[data-mooncake-talisman-editor]');
+        if (!editor) return;
+        const gloves = root.querySelector('#better-loot-tracker-glove-hrid');
+        const belt = root.querySelector('#better-loot-tracker-belt-hrid');
+        const level = root.querySelector('#better-loot-tracker-belt-level');
+        const options = mooncakeGearOptions();
+        // Use the saved values only on first render or an explicit profile change.
+        // A late client-data update must not overwrite edits awaiting auto-save.
+        if (!belt.options.length && !values) values = config.virtual;
+        const fill = (control, list, selected, empty) => {
+            if (editing && control.options.length) return;
+            const choices = empty ? [new Option(empty, '')] : [];
+            for (const item of list) {
+                choices.push(new Option((item.unique ? '✦ ' : '') + item.name, item.hrid));
+            }
+            if (selected && !list.some(item => item.hrid === selected)) {
+                choices.push(new Option('⚠ ' + selected.split('/').pop(), selected));
+            }
+            control.replaceChildren(...choices);
+            control.value = selected;
+        };
+        fill(gloves, options.gloves, values?.glove_hrid || gloves.value || DEFAULT_VIRTUAL_CONFIG.glove_hrid);
+        fill(belt, options.belts, values?.belt_hrid ?? belt.value, isZH ? '未装备' : 'None');
+        if (values) level.value = String(values.belt_level ?? 0);
+        level.disabled = !belt.value;
+        const selectedBelt = options.belts.find(item => item.hrid === belt.value);
+        const slots = !belt.value ? 0 : selectedBelt?.slots ?? (values || config.virtual).talismans?.length ?? 0;
+        editor.hidden = !belt.value;
+        const modifiers = new Map(options.modifiers.map(entry => [entry.hrid, entry]));
+        for (const [slot, stone] of [...editor.querySelectorAll('[data-mooncake-stone]')].entries()) {
+            stone.hidden = slot >= slots;
+            const fields = stone.querySelectorAll('[data-mooncake-affix]');
+            // Keep inactive rows cheap when opening settings without a belt.
+            // Switching profiles clears hidden draft rows, changing belts does not.
+            if (stone.hidden) {
+                if (values) fields.forEach(select => {
+                    select.replaceChildren();
+                    select.nextElementSibling.replaceChildren();
+                });
+                if (editing || !fields[0].options.length) continue;
+            }
+            const used = new Set();
+            fields.forEach((select, index) => {
+                const grade = select.nextElementSibling;
+                const line = values?.talismans?.[slot]?.[index];
+                const hrid = values ? line?.hrid || '' : select.value;
+                const current = values ? line?.grade || 1 : Number(grade.value) || 1;
+                fill(select, options.modifiers, hrid, isZH ? '空词条' : 'Empty');
+                if (hrid) used.add(hrid);
+                const max = Math.min(6, modifiers.get(hrid)?.grades || 6);
+                if (grade.options.length !== max) {
+                    grade.replaceChildren(...Array.from({ length: max }, (_, i) => new Option('G' + (i + 1), String(i + 1))));
+                }
+                grade.value = String(hrid ? Math.min(max, current) : 1);
+                grade.disabled = !hrid;
+            });
+            fields.forEach(select => {
+                for (const option of select.options) option.disabled = option.value !== select.value && used.has(option.value);
+            });
+        }
+        if (!editor.hidden) {
+            const stats = mooncakeVirtualGearStats(mooncakeReadVirtualGearControls(root));
+            const percent = value => Number((Number(value) || 0).toFixed(4)) + '%';
+            editor.querySelector('[data-mooncake-talisman-summary]').textContent = isZH
+                ? `${slots} 槽 · 符石威力 +${percent(stats.beltPower)} · 强化速度 +${percent(stats.talismanSpeed)} · 节用 +${percent(stats.conservation)}`
+                : `${slots} slots · Power +${percent(stats.beltPower)} · Enhancing speed +${percent(stats.talismanSpeed)} · Conservation +${percent(stats.conservation)}`;
+            const warning = editor.querySelector('[data-mooncake-talisman-warning]');
+            const message = selectedBelt && modifiers.size ? stats.warning :
+                (isZH ? '腰带或符石数据缺失，请刷新游戏' : 'Belt or talisman data unavailable. Reload the game.');
+            warning.textContent = message ? '⚠ ' + message : '';
+        }
+    }
+
     function mooncakeSetVirtualProfileFormValues(values, root = document) {
         const nextValues = { ...DEFAULT_VIRTUAL_CONFIG, ...mooncakeCloneVirtualProfileValues(values) };
         nextValues.guild_shrine_speed_level = mooncakeNormalizeGuildShrineLevel(nextValues.guild_shrine_speed_level);
@@ -421,6 +524,7 @@
                 control.value = String(nextValues[field]);
             }
         });
+        mooncakeRefreshVirtualGearControls(root, nextValues);
     }
     const MOONCAKE_HOURLY_WAGE_TIER_KEYS = Object.freeze([
         'loss', 'red', 'orange', 'gold', 'lightGreen', 'brightGreen'
@@ -461,6 +565,8 @@
         // comma-separated, user-defined market enhancement jump sequence.
         marketLevelJumpSequence: '',
         marketOrderTargetHourlyM: 15,
+        // Left to right, excluding the native price controls.
+        orderPriceActions: '/2,-10,-5,+5,+10,*2',
         // Shared by marketplace, chat, order modal, and enhancement views.
         // Store breakpoints in M/h to keep the settings input human-readable.
         hourlyWageColorProfile: MOONCAKE_DEFAULT_HOURLY_WAGE_COLOR_PROFILE,
@@ -502,19 +608,19 @@
         chatLaborProfitDimBelowM: 0,
         chatLaborProfitHighlightAboveM: 0,
         dungeonTokenListingGuide: true,
+        orderPriceActions: true,
         // New installs start without the live enhancement buff. Existing
         // saved feature values are still merged below unchanged.
         enhancingCommunityBuff: false,
         myListingsTargetFilter: true,
         myListingsManagement: true,
-        // The two safeguards are intentionally independent. A planned
-        // alchemy conversion can disable only its own prompt without
-        // weakening the high-value enhancement warning.
-        antiSuicideEnhancement: true,
-        antiSuicideAlchemy: true,
         enhancementLevelStyle: true,
         enhancementStopReminder: false
     };
+    function mooncakeRemoveRetiredFeatureFlags(features) {
+        delete features.antiSuicideEnhancement;
+        delete features.antiSuicideAlchemy;
+    }
     let storedConfig = {};
     try {
         storedConfig = JSON.parse(localStorage.getItem(CONFIG_KEY)) || {};
@@ -533,6 +639,32 @@
             : null,
         features: { ...DEFAULT_FEATURES, ...(storedConfig.features || {}) }
     };
+    mooncakeRemoveRetiredFeatureFlags(config.features);
+
+    function mooncakeParseOrderPriceSequence(value) {
+        // The first version stored six unsigned numbers in fixed positions.
+        if (Array.isArray(value)) {
+            if (value.length !== 6 || !value.every(Number.isFinite)) return null;
+            value = value.map((n, i) => '/--++*'[i] + n).join(',');
+        }
+        if (typeof value !== 'string') return null;
+        if (!value.trim()) return DEFAULT_PREFERENCES.orderPriceActions;
+        const parts = value.normalize('NFKC').replace(/×/g, '*').replace(/÷/g, '/').replace(/−/g, '-').split(',');
+        if (parts.length > 12) return null;
+        const actions = [];
+        for (const part of parts) {
+            const match = /^([+\-*/])\s*(\d+(?:\.\d{1,2})?)$/.exec(part.trim());
+            if (!match) return null;
+            const [, op, raw] = match;
+            const amount = Number(raw);
+            const ticks = op === '+' || op === '-';
+            if (amount > 1000 || (ticks ? amount < 1 || raw.includes('.') : amount <= 1)) return null;
+            actions.push(op + amount);
+        }
+        return actions.join(',');
+    }
+    config.preferences.orderPriceActions = mooncakeParseOrderPriceSequence(config.preferences.orderPriceActions)
+        ?? DEFAULT_PREFERENCES.orderPriceActions;
 
     // Existing installs used the create-listing target for both tools. Seed
     // the new independent undercut target from that saved value once, while
@@ -925,94 +1057,48 @@
     const MOONCAKE_ENHANCEMENT_SETTINGS_QR_PREVIEW_ID = 'MooncakeEnhancementSettingsQrPreview';
     const MOONCAKE_ENHANCEMENT_SETTINGS_DEFAULT_TAB = 'archive';
     const MOONCAKE_ENHANCEMENT_SETTINGS_TAB_KEYS = ['archive', 'settings', 'virtual', 'equipment', 'donation'];
-    // Settings easter eggs and the anti-suicide flow deliberately share one
-    // registry. New quotes can be added to the relevant pool without changing
-    // any dialog or setting-center rendering code.
-    const MOONCAKE_QUOTE_LIBRARY = Object.freeze({
-        settings: Object.freeze([
-            'TachibanaHikari:不黑心怎么对冲多倍期望',
-            'BB66:真不点了，我真不点了',
-            '奶酪大喇叭:我发过誓 从来不点福气的',
-            'XiaoC:一定是BBC操纵市场',
-            'BBC:亏麻了',
-            'snowsnow:亏损是什么？',
-            'perfectpure:好像挺赚的，我来买了倒一手~',
-            'yidiandian:强化从来不要运气差的选手',
-            'oceanxuhaiao:狗叫面前,努力一文不值',
-            'kljjade:我以为我是强化天才,直到我点了喇叭',
-            'hyhfish:真的很喜欢强化佬之间的氛围，就像真正的仇人一样，天天盼着别人死',
-            'AlphB:你不干有的是人干',
-            'perfectpure:我花钱买的强化器凭什么让买家享受~',
-            'Foxzhuquyubai:人狗殊途',
-            'Foxzhuquyubai:傻逼游戏我草泥马',
-            'perfectpure:这不是赌~是正期望生产行为~',
-            'XDDS:不卖的比正常都贵那你不就白收了吗',
-            'superbigcat:强化分解已经一天144M了',
-            'perfectpure:如果升了喇叭就降价~那我不是白升级了~',
-            'Molong:这游戏最大的划分线就是人和狗，狗干什么都赚',
-            'XiaoR:你要意识到有时候你就是负责涨价的那个人',
-            'AlphB:死徒上贡的',
-            'cc16:享福的日子是留给大佬的，大佬能赚30工是大佬的本事',
-            'SystemGP:某问：你准备来强化玩多久？某答：一辈子。',
-            '某不知名玩家:我要杀光强化佬！',
-            '某外国战斗佬:我喜欢中国人的队伍，他们残酷又高效',
-            'Joey:今天股票赚钱了，再充点',
-            '群友:你们挣钱我没问题哈，我心态很好，为你们开心，但现在问题是，你们他挣得有点太多了',
-            'ColaCola:这几个插件烧了我小2k的token',
-            'My123:真的不知道哪里出问题了',
-            'liza:是人玩游戏，不是游戏玩人',
-            'happytree:风险是什么？这工时不是正的吗？',
-            'happytree:不要厌恶风险，厌恶风险就是厌恶利润',
-            '叽里咕噜说什么呢，填就完事儿了',
-            '风险都是假的，期望是正的就是正的',
-            '是谁偷走了我的期望',
-            '是谁偷走了我的成功率',
-            '你偷走了我的牛生',
-            'XiaoR:20工有什么做得必要吗，可怜的底层强化师没事干了',
-            'IIIIDeepLoopIIII：强化最可贵的不是等级，不是喇叭，是勇气'
-        ]),
-        antiSuicide: Object.freeze({
-            common: Object.freeze([
-                '你以为能搏一搏？概率会让你哭！',
-                '这波下去，血本无归不是梦！',
-                '别赌了，你的家底不是无限的！',
-                '每一级的成功率都在嘲笑你的运气！',
-                '收手吧，外面没有后悔药！',
-                '你的运气不欠你，但你的钱包欠你一条命！',
-                '点下去的瞬间，你就已经输了！',
-                '别让贪婪蒙蔽了你的判断！',
-                '赌徒心理要不得，资产安全第一位！',
-                '你真的觉得下一次就能成吗？醒醒吧！',
-                '这不只是游戏资产，这是你真实的心血！'
-            ]),
-            alchemy: Object.freeze([
-                '放下坩埚，立地成佛！',
-                '同阶转化？那是系统骗你清库存的把戏！',
-                '别把你的神级材料变成一堆垃圾！',
-                '想拿破烂换极品？洗洗睡吧！',
-                '你的背包在哭泣：别把我变成那些没用的东西！',
-                '炼金转化是个无底洞，你的家底经不起这么造！',
-                '十赌九输，换来换去一场空。别点啦！',
-                '检测到极高破产风险！为了您的道具安全，本次操作已拦截。',
-                '再点剁手！真当自己是天选之子，想要什么出什么？',
-                '收手吧阿祖，外面全是倾家荡产的赌徒！'
-            ]),
-            enhancement: Object.freeze([
-                '{item}+{level}？这一下去，万劫不复！',
-                '强化赌的是心跳，但你的钱包经不起跳！',
-                '往上冲？成功的概率比你出门捡到SSR还低！',
-                '+{level}起步？那是你资产的墓场！',
-                '强化一次回到解放前，别让你的装备替你买单！',
-                '{item}也是资产，别让它变成一堆废铁！',
-                '强化不是儿戏，{item}+{level} 一碎成空！',
-                '{item}+{level} 碎的那一刻，你会想起今天的劝告！',
-                '强化一次折寿十年，不值得！',
-                '求求了我们去奶酪鞋吧！',
-                'IIIIDeepLoopIIII：强化最可贵的不是等级，不是喇叭，是勇气'
-            ])
-        })
-    });
-    const MOONCAKE_ENHANCEMENT_SETTINGS_EASTER_EGG_QUOTES = MOONCAKE_QUOTE_LIBRARY.settings;
+    const MOONCAKE_ENHANCEMENT_SETTINGS_EASTER_EGG_QUOTES = Object.freeze([
+        'TachibanaHikari:不黑心怎么对冲多倍期望',
+        'BB66:真不点了，我真不点了',
+        '奶酪大喇叭:我发过誓 从来不点福气的',
+        'XiaoC:一定是BBC操纵市场',
+        'BBC:亏麻了',
+        'snowsnow:亏损是什么？',
+        'perfectpure:好像挺赚的，我来买了倒一手~',
+        'yidiandian:强化从来不要运气差的选手',
+        'oceanxuhaiao:狗叫面前,努力一文不值',
+        'kljjade:我以为我是强化天才,直到我点了喇叭',
+        'hyhfish:真的很喜欢强化佬之间的氛围，就像真正的仇人一样，天天盼着别人死',
+        'AlphB:你不干有的是人干',
+        'perfectpure:我花钱买的强化器凭什么让买家享受~',
+        'Foxzhuquyubai:人狗殊途',
+        'Foxzhuquyubai:傻逼游戏我草泥马',
+        'perfectpure:这不是赌~是正期望生产行为~',
+        'XDDS:不卖的比正常都贵那你不就白收了吗',
+        'superbigcat:强化分解已经一天144M了',
+        'perfectpure:如果升了喇叭就降价~那我不是白升级了~',
+        'Molong:这游戏最大的划分线就是人和狗，狗干什么都赚',
+        'XiaoR:你要意识到有时候你就是负责涨价的那个人',
+        'AlphB:死徒上贡的',
+        'cc16:享福的日子是留给大佬的，大佬能赚30工是大佬的本事',
+        'SystemGP:某问：你准备来强化玩多久？某答：一辈子。',
+        '某不知名玩家:我要杀光强化佬！',
+        '某外国战斗佬:我喜欢中国人的队伍，他们残酷又高效',
+        'Joey:今天股票赚钱了，再充点',
+        '群友:你们挣钱我没问题哈，我心态很好，为你们开心，但现在问题是，你们他挣得有点太多了',
+        'ColaCola:这几个插件烧了我小2k的token',
+        'My123:真的不知道哪里出问题了',
+        'liza:是人玩游戏，不是游戏玩人',
+        'happytree:风险是什么？这工时不是正的吗？',
+        'happytree:不要厌恶风险，厌恶风险就是厌恶利润',
+        '叽里咕噜说什么呢，填就完事儿了',
+        '风险都是假的，期望是正的就是正的',
+        '是谁偷走了我的期望',
+        '是谁偷走了我的成功率',
+        '你偷走了我的牛生',
+        'XiaoR:20工有什么做得必要吗，可怜的底层强化师没事干了',
+        'IIIIDeepLoopIIII：强化最可贵的不是等级，不是喇叭，是勇气'
+    ]);
     // Built-in records are an offline fallback. The live acknowledgement list
     // is read from the GitHub mirror and cached locally.
     const MOONCAKE_ENHANCEMENT_SETTINGS_DONATION_RANKINGS = Object.freeze([
@@ -1117,7 +1203,7 @@
     let mooncakeActiveDocumentMutationContext = null;
 
     function mooncakeGetDocumentMutationContext(mutations) {
-        const roots = new Map();
+        let roots;
         const ancestors = new Set();
         const trees = new Map();
         const navigation = '[class*="CharacterManagement_tabsComponentContainer"], [class*="TabsComponent"], #mooket_safe_overlay';
@@ -1161,6 +1247,7 @@
         return {
             affects: domain => affected[domain] !== false,
             query(selector) {
+                roots ??= new Map();
                 const cached = roots.get(selector);
                 if (!cached || cached.some(root => !root.isConnected || !root.matches(selector))) {
                     roots.set(selector, [...document.querySelectorAll(selector)]);
@@ -1178,15 +1265,33 @@
 
     function ensureDocumentMutationObserver() {
         if (documentMutationObserver || !document.body) return;
+        // Both enhancement predicates check the node, ancestors and descendants.
+        // A negative result covers children still in place, not moved/removed ones.
+        const touches = (mutations, relevant) => {
+            // A single mounted tree has no sibling work to amortize a second scan.
+            if (mutations.length === 1 && mutations[0].addedNodes.length === 1 && mutations[0].addedNodes[0].firstElementChild) return true;
+            const checked = new Set();
+            for (const { target, addedNodes, removedNodes } of mutations) {
+                if (!checked.has(target) && !checked.has(target.parentElement) && relevant(target)) return true;
+                checked.add(target);
+                for (const nodes of [addedNodes, removedNodes]) {
+                    for (const node of nodes) {
+                        if (node.parentElement !== target && relevant(node)) return true;
+                    }
+                }
+            }
+            return false;
+        };
         documentMutationObserver = new MutationObserver((mutations) => {
             const previous = mooncakeActiveDocumentMutationContext;
             const context = mooncakeGetDocumentMutationContext(mutations);
             mooncakeActiveDocumentMutationContext = context;
             try {
-                for (const [name, subscriber] of [...documentMutationSubscribers]) {
+                for (const subscriber of [...documentMutationSubscribers.values()]) {
+                    const { name, callback, relevant } = subscriber;
                     if (documentMutationSubscribers.get(name) !== subscriber || !context.affects(subscriber.domain)) continue;
                     try {
-                        const { callback } = subscriber;
+                        if (relevant && !touches(mutations, relevant)) continue;
                         callback(mutations);
                     } catch (error) {
                         console.error(`[Better Loot Tracker] DOM observer subscriber failed: ${name}`, error);
@@ -1208,7 +1313,9 @@
             // These handlers inspect added or removed elements only.
             'enhance-protection': 'elements', 'upgrade-source-market': 'elements', 'protection-assistant': 'elements'
         };
-        const subscriber = { domain: domains[name], callback };
+        const relevant = name === 'lazy-enhancement' ? mooncakeLazyEnhancementNodeTouchesFeature
+            : name === 'enhancement-stop-reminder' ? mooncakeEnhancementStopMutationRelevant : null;
+        const subscriber = { name, domain: domains[name], callback, relevant };
         documentMutationSubscribers.set(name, subscriber);
         ensureDocumentMutationObserver();
         return () => {
@@ -3107,6 +3214,7 @@
 
     let mooncakeQ7MarketOverlay = null;
     let mooncakeQ7MarketOverlayTimestamp = null;
+    let mooncakeMarketBaseTimestamp = null;
     let mooncakeMarketDataUpdateTimestamp = null;
     let mooncakeMarketDataUpdateSource = '';
     const MOONCAKE_MARKET_QUOTE_SOURCE_GAME = 'game-order-book';
@@ -3225,6 +3333,55 @@
         return Math.floor(liveTimestamp) + MOONCAKE_MARKET_QUOTE_TIMESTAMP_SKEW_SECONDS >= Math.floor(nextTimestamp);
     }
 
+    function mooncakeShouldKeepQ7MarketOverlay(timestamp) {
+        // Unlike fetchedAt, only a dated report can supersede a dated base.
+        return mooncakeQ7MarketOverlay && (!timestamp || (mooncakeMarketDataUpdateTimestamp &&
+            mooncakeQ7MarketOverlayTimestamp + MOONCAKE_MARKET_QUOTE_TIMESTAMP_SKEW_SECONDS >= timestamp));
+    }
+
+    function mooncakeInstallMarketBase(data, source = '') {
+        const next = data?.marketData;
+        if (!next || typeof next !== 'object' || Array.isArray(next)) return false;
+        const timestamp = mooncakeNormalizeMarketDataUpdateTimestamp(data.timestamp);
+        // The toolbar may already show a newer, partial Q7 report. Compare
+        // complete snapshots separately so the API can still fill its gaps.
+        if (mooncakeMarketBaseTimestamp && (!timestamp || timestamp < mooncakeMarketBaseTimestamp)) return false;
+        const keepQ7 = mooncakeShouldKeepQ7MarketOverlay(timestamp);
+        // The response is freshly parsed. Patch only previously observed
+        // levels instead of cloning every item or replaying the whole book.
+        for (const key in marketDetailSnapshotCache) {
+            const snapshot = marketDetailSnapshotCache[key];
+            const split = key.lastIndexOf(':');
+            if (!snapshot?.source || split <= 0) continue;
+            const itemHrid = key.slice(0, split);
+            const level = key.slice(split + 1);
+            const quote = next[itemHrid]?.[level];
+            const hasQuote = (quote?.a != null && Number.isFinite(Number(quote.a))) ||
+                (quote?.b != null && Number.isFinite(Number(quote.b)));
+            if ((mooncakeIsLiveGameMarketSnapshot(snapshot) &&
+                (!hasQuote || mooncakeShouldKeepLiveGameMarketSnapshot(snapshot, timestamp))) ||
+                (keepQ7 && snapshot.source === MOONCAKE_MARKET_QUOTE_SOURCE_Q7)) {
+                if (!next[itemHrid] || typeof next[itemHrid] !== 'object') next[itemHrid] = {};
+                const target = quote && typeof quote === 'object' ? quote : (next[itemHrid][level] = {});
+                target.a = snapshot.ask;
+                target.b = snapshot.bid;
+            } else if (hasQuote) {
+                // The level table reads these details directly, whereas
+                // recipe costs use marketDataCache. Advance both together.
+                marketDetailSnapshotCache[key] = {
+                    ...snapshot, ask: quote.a ?? -1, bid: quote.b ?? -1, time: timestamp, source
+                };
+            } else {
+                delete marketDetailSnapshotCache[key];
+            }
+        }
+        if (mooncakeQ7MarketOverlay && !keepQ7) mooncakeClearQ7MarketOverlay();
+        marketDataCache = next;
+        mooncakeMarketBaseTimestamp = timestamp;
+        mooncakeSetMarketDataUpdateTimestamp(timestamp, source);
+        return true;
+    }
+
     function mooncakeRefreshExternalMarketPricingSurfaces() {
         mooncakeMarketPricingRevision++;
         try { mooncakeClearEnhancementRouteCache(); } catch (_) {}
@@ -3251,27 +3408,15 @@
     function mooncakeApplyQ7MarketCacheUpdate() {
         const q7Snapshot = mooncakeReadQ7MarketOverlay();
         if (!q7Snapshot) return false;
-        if (!marketDataCache) {
-            const externalMarket = readMWIToolsMarketData();
-            marketDataCache = externalMarket?.marketData || {};
-            if (externalMarket?.timestamp) {
-                mooncakeSetMarketDataUpdateTimestamp(
-                    externalMarket.timestamp,
-                    MOONCAKE_MARKET_DATA_UPDATE_SOURCE_MWI_TOOLS
-                );
-            }
-        }
+        if (!marketDataCache) marketDataCache = getMarketData()?.marketData || {};
 
         const baseTimestamp = mooncakeNormalizeMarketDataUpdateTimestamp(mooncakeMarketDataUpdateTimestamp);
         const q7SourceTimestamp = mooncakeNormalizeMarketDataUpdateTimestamp(q7Snapshot.sourceTimestamp);
         if (baseTimestamp &&
             (!q7SourceTimestamp ||
                 q7SourceTimestamp + MOONCAKE_MARKET_QUOTE_TIMESTAMP_SKEW_SECONDS < baseTimestamp)) {
-            // A stale Q7 snapshot used to overwrite both today's public API
-            // prices and the visible update time. Remove its in-memory overlay
-            // as well, otherwise quote resolution could keep using it after
-            // the base cache had already refreshed.
-            mooncakeClearQ7MarketOverlay();
+            // A delayed storage event must not evict a newer accepted report.
+            if (!mooncakeShouldKeepQ7MarketOverlay(baseTimestamp)) mooncakeClearQ7MarketOverlay();
             return false;
         }
 
@@ -3334,12 +3479,7 @@
             });
             if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
             const data = await mooncakeReadJsonResponse(resp);
-            if (data?.marketData) {
-                marketDataCache = data.marketData;
-                mooncakeSetMarketDataUpdateTimestamp(
-                    data.timestamp,
-                    MOONCAKE_MARKET_DATA_UPDATE_SOURCE_PUBLIC
-                );
+            if (mooncakeInstallMarketBase(data, MOONCAKE_MARKET_DATA_UPDATE_SOURCE_PUBLIC)) {
                 // Reapply a fresher reporter snapshot after refreshing the
                 // fallback API. If Q7 is unavailable, still redraw all price
                 // consumers from the replacement data.
@@ -3449,6 +3589,9 @@
                 ask: q7Quote.a,
                 time: mooncakeQ7MarketOverlayTimestamp ?? timestamp
             };
+        }
+        if (snapshot?.source === MOONCAKE_MARKET_DATA_UPDATE_SOURCE_PUBLIC) {
+            return { bid: snapshot.bid, ask: snapshot.ask, time: snapshot.time };
         }
         const marketLevel = getMarketData()?.marketData?.[itemHrid]?.[String(level)];
         return {
@@ -4552,20 +4695,38 @@
 
     function mooncakeNormalizeListingTimeAnchors(value) {
         if (!Array.isArray(value) || value.length > MOONCAKE_LISTING_TIME_MAX_ANCHORS) return null;
-        const unique = new Map();
-        for (const entry of value) {
+        // The file and IndexedDB normally contain a sorted, read-only snapshot.
+        let anchors = value;
+        let ordered = true;
+        for (let i = 0; i < value.length; i++) {
+            const entry = value[i];
             if (!Array.isArray(entry) || entry.length !== 2) return null;
             const id = mooncakeNormalizeListingTimeId(entry[0]);
             const timestamp = Number(entry[1]);
             if (!id || !Number.isSafeInteger(timestamp) || timestamp <= 0) return null;
-            const previous = unique.get(id);
-            if (previous !== undefined && previous !== timestamp) return null;
-            unique.set(id, timestamp);
+            if (entry[0] !== id || entry[1] !== timestamp) {
+                if (anchors === value) anchors = value.slice();
+                anchors[i] = [id, timestamp];
+            }
+            if (ordered && i) {
+                ordered = mooncakeCompareListingTimeIds(anchors[i - 1][0], id) < 0;
+                if (ordered && timestamp < anchors[i - 1][1]) return null;
+            }
         }
-        const anchors = [...unique.entries()].sort((left, right) => mooncakeCompareListingTimeIds(left[0], right[0]));
-        for (let index = 1; index < anchors.length; index += 1) {
-            if (anchors[index][1] < anchors[index - 1][1]) return null;
+        if (ordered) return anchors;
+        if (anchors === value) anchors = value.slice();
+        anchors.sort((a, b) => mooncakeCompareListingTimeIds(a[0], b[0]));
+        let count = 1;
+        for (let i = 1; i < anchors.length; i++) {
+            const previous = anchors[count - 1], anchor = anchors[i];
+            if (anchor[1] < previous[1]) return null;
+            if (anchor[0] === previous[0]) {
+                if (anchor[1] !== previous[1]) return null;
+                continue;
+            }
+            anchors[count++] = anchor;
         }
+        anchors.length = count;
         return anchors;
     }
 
@@ -4601,22 +4762,21 @@
         return low;
     }
 
-    function mooncakeCanInsertListingTimeAnchor(anchors, index, timestamp) {
-        return (index === 0 || anchors[index - 1][1] <= timestamp) &&
-            (index === anchors.length || timestamp <= anchors[index][1]);
+    function mooncakeRemoteListingTime(id) {
+        const anchors = mooncakeListingTimeRemote.anchors;
+        const anchor = anchors[mooncakeFindListingTimeAnchorIndex(anchors, id)];
+        return anchor?.[0] === id ? anchor[1] : undefined;
+    }
+
+    function mooncakeSortedPendingListingTimes() {
+        return [...mooncakeListingTimePending].sort((a, b) => mooncakeCompareListingTimeIds(a[0], b[0]));
     }
 
     function mooncakeRebuildListingTimeAnchors() {
-        const anchors = mooncakeListingTimeRemote.anchors.map(anchor => [...anchor]);
-        const remoteIds = new Set(anchors.map(anchor => anchor[0]));
-        const pending = [...mooncakeListingTimePending.entries()]
-            .filter(([id]) => !remoteIds.has(id))
-            .sort((left, right) => mooncakeCompareListingTimeIds(left[0], right[0]));
-        for (const anchor of pending) {
-            const index = mooncakeFindListingTimeAnchorIndex(anchors, anchor[0]);
-            if (mooncakeCanInsertListingTimeAnchor(anchors, index, anchor[1])) anchors.splice(index, 0, anchor);
-        }
-        mooncakeListingTimeAnchors = anchors;
+        const base = mooncakeListingTimeRemote.anchors;
+        mooncakeListingTimeAnchors = mooncakeListingTimePending.size
+            ? mooncakeMergeListingTimeAnchors(base, mooncakeSortedPendingListingTimes()).merged
+            : base;
         mooncakeListingTimeRevision += 1;
         mooncakeListingTimeEstimateCache.clear();
     }
@@ -4779,7 +4939,7 @@
             ? (isZH ? '时长: ' : 'Age: ')
             : '';
         if (!Number.isFinite(createdAtMs) || !quality) {
-            node.textContent = `${inlinePrefix}-`;
+            if (node.textContent !== inlinePrefix + '-') node.textContent = inlinePrefix + '-';
             node.style.removeProperty('color');
             return;
         }
@@ -4790,8 +4950,9 @@
                 ? (isZH ? `${duration}以内` : `<=${duration}`)
                 : duration;
         node.style.color = mooncakeGetListingAgeColor(now - createdAtMs);
-        node.textContent = `${inlinePrefix}${value}`;
-        node.setAttribute('aria-label', node.textContent);
+        const label = inlinePrefix + value;
+        if (node.textContent !== label) node.textContent = label;
+        if (node.getAttribute('aria-label') !== label) node.setAttribute('aria-label', label);
     }
 
     function mooncakeSetListingAgeNode(node, estimate) {
@@ -4971,7 +5132,7 @@
             const anchors = mooncakeNormalizeListingTimeAnchors(data.anchors);
             if (!anchors) return null;
             const trustedNow = Number.isFinite(referenceNow) ? referenceNow : Date.now();
-            if (anchors.some(anchor => anchor[1] > trustedNow + MOONCAKE_LISTING_TIME_FUTURE_TOLERANCE_MS)) return null;
+            if (anchors.at(-1)?.[1] > trustedNow + MOONCAKE_LISTING_TIME_FUTURE_TOLERANCE_MS) return null;
             return {
                 anchors,
                 sha: typeof sha === 'string' ? sha : '',
@@ -5027,11 +5188,10 @@
     }
 
     async function mooncakeReconcileListingTimePending() {
-        const remote = new Map(mooncakeListingTimeRemote.anchors);
         const completed = [];
         const conflicts = [];
         mooncakeListingTimePending.forEach((timestamp, id) => {
-            const remoteTimestamp = remote.get(id);
+            const remoteTimestamp = mooncakeRemoteListingTime(id);
             if (remoteTimestamp !== undefined) {
                 completed.push(id);
                 if (remoteTimestamp !== timestamp) {
@@ -5122,10 +5282,8 @@
 
     function mooncakeCaptureOwnListingAnchors(collection, options = {}) {
         if (!collection) return 0;
-        const remote = new Map(mooncakeListingTimeRemote.anchors);
         const seen = new WeakSet();
         const captured = [];
-        let added = 0;
         const visit = (value, fallbackId = '', depth = 0) => {
             if (!value || depth > 4) return;
             if (value instanceof Map) {
@@ -5141,7 +5299,7 @@
             const id = mooncakeNormalizeListingTimeId(value.id ?? value.listingId ?? value.marketListingId ?? fallbackId);
             const timestamp = mooncakeNormalizeListingTimeTimestamp(value.createdTimestamp ?? value.timestamp);
             if (id && timestamp) {
-                const remoteTimestamp = remote.get(id);
+                const remoteTimestamp = mooncakeRemoteListingTime(id);
                 const pendingTimestamp = mooncakeListingTimePending.get(id);
                 if (remoteTimestamp !== undefined) {
                     if (remoteTimestamp !== timestamp) {
@@ -5150,7 +5308,6 @@
                 } else if (pendingTimestamp === undefined) {
                     mooncakeListingTimePending.set(id, timestamp);
                     captured.push([id, timestamp]);
-                    added += 1;
                 } else if (pendingTimestamp !== timestamp) {
                     mooncakeQuarantineListingTimeAnchor(id, timestamp, 'captured-pending-conflict', pendingTimestamp).catch(() => {});
                 }
@@ -5159,7 +5316,7 @@
             Object.entries(value).forEach(([key, entry]) => visit(entry, key, depth + 1));
         };
         visit(collection);
-        if (added) {
+        if (captured.length) {
             mooncakeRebuildListingTimeAnchors();
             mooncakeQueueListingTimePendingWrite(captured).then(persisted => {
                 if (persisted) {
@@ -5174,11 +5331,11 @@
             }).catch(() => {});
             scheduleMarketplaceOrderBookHourlyWageRefresh();
         }
-        return added;
+        return captured.length;
     }
 
     function mooncakeSerializeListingTimeFile(anchors, updatedAtMs) {
-        return `{"schemaVersion":1,"updatedAtMs":${updatedAtMs},"anchors":[${anchors.map(anchor => JSON.stringify(anchor)).join(',')}]}\n`;
+        return JSON.stringify({ schemaVersion: 1, updatedAtMs, anchors }) + '\n';
     }
 
     function mooncakePrepareListingTimeMerge(remoteAnchors, pendingAnchors) {
@@ -5187,78 +5344,72 @@
             remoteAnchors.at(-1)?.[1] || 0
         );
         const cutoff = latestTimestamp - MOONCAKE_LISTING_TIME_RETENTION_MS;
-        const base = remoteAnchors.filter(anchor => anchor[1] >= cutoff);
-        const activePending = [];
+        const base = remoteAnchors.length && remoteAnchors[0][1] < cutoff
+            ? remoteAnchors.filter(anchor => anchor[1] >= cutoff) : remoteAnchors;
         const settled = [];
-        pendingAnchors.forEach(anchor => {
-            if (anchor[1] < cutoff) settled.push(anchor[0]);
-            else activePending.push(anchor);
+        const active = pendingAnchors.filter(([id, timestamp]) => {
+            if (timestamp < cutoff) settled.push(id);
+            return timestamp >= cutoff;
         });
+        const result = mooncakeMergeListingTimeAnchors(base, active, settled);
+        return { ...result, changed: base !== remoteAnchors || result.accepted.length > 0 };
+    }
 
-        const merged = [];
+    // Both inputs are sorted by unique listing ID. Only the upload path applies retention.
+    function mooncakeMergeListingTimeAnchors(base, pending, settled = []) {
         const accepted = [];
         const conflicts = [];
-        let remoteIndex = 0;
-        let pendingIndex = 0;
-        let previousTimestamp = 0;
-        while (remoteIndex < base.length || pendingIndex < activePending.length) {
-            const remote = base[remoteIndex] || null;
-            const pending = activePending[pendingIndex] || null;
-            const comparison = remote && pending
-                ? mooncakeCompareListingTimeIds(remote[0], pending[0])
-                : (remote ? -1 : 1);
-            if (comparison === 0) {
-                merged.push(remote);
-                previousTimestamp = remote[1];
-                settled.push(pending[0]);
-                if (remote[1] !== pending[1]) {
-                    conflicts.push({ id: pending[0], timestamp: pending[1], remoteTimestamp: remote[1], reason: 'remote-id-conflict' });
+        const insertions = [];
+        let lastAccepted = 0;
+        for (const anchor of pending) {
+            const [id, timestamp] = anchor;
+            const index = mooncakeFindListingTimeAnchorIndex(base, id);
+            const next = base[index];
+            if (next?.[0] === id) {
+                settled.push(id);
+                if (timestamp !== next[1]) {
+                    conflicts.push({ id, timestamp, remoteTimestamp: next[1], reason: 'remote-id-conflict' });
                 }
-                remoteIndex += 1;
-                pendingIndex += 1;
-                continue;
-            }
-            if (comparison < 0) {
-                merged.push(remote);
-                previousTimestamp = remote[1];
-                remoteIndex += 1;
-                continue;
-            }
-            const nextTimestamp = remote?.[1] ?? Number.POSITIVE_INFINITY;
-            if (pending[1] >= previousTimestamp && pending[1] <= nextTimestamp) {
-                merged.push(pending);
-                previousTimestamp = pending[1];
-                accepted.push(pending[0]);
+            } else if (timestamp < lastAccepted || (index && timestamp < base[index - 1][1]) || (next && timestamp > next[1])) {
+                settled.push(id);
+                conflicts.push({ id, timestamp, remoteTimestamp: 0, reason: 'non-monotonic-anchor' });
             } else {
-                settled.push(pending[0]);
-                conflicts.push({ id: pending[0], timestamp: pending[1], remoteTimestamp: 0, reason: 'non-monotonic-anchor' });
+                insertions.push([index, anchor]);
+                accepted.push(id);
+                lastAccepted = timestamp;
             }
-            pendingIndex += 1;
         }
-        return {
-            merged,
-            accepted,
-            settled,
-            conflicts,
-            changed: base.length !== remoteAnchors.length || accepted.length > 0
-        };
+        let merged = base;
+        if (insertions.length) {
+            merged = new Array(base.length + insertions.length);
+            let read = 0, write = 0;
+            for (const [index, anchor] of insertions) {
+                while (read < index) merged[write++] = base[read++];
+                merged[write++] = anchor;
+            }
+            while (read < base.length) merged[write++] = base[read++];
+        }
+        return { merged, accepted, settled, conflicts };
     }
 
     function mooncakeCompactListingTimeAnchors(anchors, protectedIds = new Set(), maxAnchors = MOONCAKE_LISTING_TIME_MAX_ANCHORS) {
         const limit = Math.max(2, Math.trunc(maxAnchors));
         if (anchors.length <= limit) return anchors;
-        const anchorIds = new Set(anchors.map(anchor => anchor[0]));
-        const keepIds = new Set([...protectedIds].filter(id => anchorIds.has(id)));
-        keepIds.add(anchors[0][0]);
-        keepIds.add(anchors.at(-1)[0]);
-        if (keepIds.size > limit) return null;
-        const candidates = anchors.filter(anchor => !keepIds.has(anchor[0]));
-        const sampleCount = Math.min(candidates.length, limit - keepIds.size);
-        for (let index = 0; index < sampleCount; index += 1) {
-            const candidateIndex = Math.floor((index + 0.5) * candidates.length / sampleCount);
-            keepIds.add(candidates[candidateIndex][0]);
+        const keepIds = new Set([anchors[0][0], anchors.at(-1)[0]]);
+        for (const id of protectedIds) {
+            if (anchors[mooncakeFindListingTimeAnchorIndex(anchors, id)]?.[0] === id) keepIds.add(id);
         }
-        return anchors.filter(anchor => keepIds.has(anchor[0]));
+        if (keepIds.size > limit) return null;
+        // Sample the same evenly spaced positions without copying the candidate list.
+        const candidates = anchors.length - keepIds.size;
+        const sampleCount = limit - keepIds.size;
+        let index = 0, sampled = 0;
+        return anchors.filter(anchor => {
+            if (keepIds.has(anchor[0])) return true;
+            if (sampled >= sampleCount || index++ !== Math.floor((sampled + 0.5) * candidates / sampleCount)) return false;
+            sampled++;
+            return true;
+        });
     }
 
     async function mooncakeSettleListingTimePending(ids, conflicts = []) {
@@ -5316,9 +5467,7 @@
                 const remote = await mooncakeFetchListingTimeRemote({ force: true });
                 if (!remote?.sha) return false;
                 const now = Date.now();
-                const pending = [...mooncakeListingTimePending.entries()]
-                    .sort((left, right) => mooncakeCompareListingTimeIds(left[0], right[0]));
-                const prepared = mooncakePrepareListingTimeMerge(remote.anchors, pending);
+                const prepared = mooncakePrepareListingTimeMerge(remote.anchors, mooncakeSortedPendingListingTimes());
                 if (prepared.settled.length) {
                     if (!await mooncakeSettleListingTimePending(prepared.settled, prepared.conflicts)) return false;
                     mooncakeRebuildListingTimeAnchors();
@@ -5574,11 +5723,9 @@
             mooncakeListingTimeChannel.onmessage = event => {
                 if (event.data?.type === 'pending') {
                     const anchors = mooncakeNormalizeListingTimePendingEntries(event.data.anchors);
-                    const remote = new Map(mooncakeListingTimeRemote.anchors);
                     const accepted = [];
-                    let changed = false;
                     anchors.forEach(([id, timestamp]) => {
-                        const remoteTimestamp = remote.get(id);
+                        const remoteTimestamp = mooncakeRemoteListingTime(id);
                         if (remoteTimestamp !== undefined) {
                             if (remoteTimestamp !== timestamp) {
                                 mooncakeQuarantineListingTimeAnchor(
@@ -5591,14 +5738,13 @@
                         if (pendingTimestamp === undefined) {
                             mooncakeListingTimePending.set(id, timestamp);
                             accepted.push([id, timestamp]);
-                            changed = true;
                         } else if (pendingTimestamp !== timestamp) {
                             mooncakeQuarantineListingTimeAnchor(
                                 id, timestamp, 'broadcast-pending-conflict', pendingTimestamp
                             ).catch(() => {});
                         }
                     });
-                    if (changed) {
+                    if (accepted.length) {
                         mooncakeRebuildListingTimeAnchors();
                         mooncakeQueueListingTimePendingWrite(accepted).then(persisted => {
                             if (persisted && mooncakeListingTimeMarketTouched) mooncakeScheduleListingTimeUpload();
@@ -6895,7 +7041,7 @@
             mooncakeCacheMyListingsLiveOrderBooks(itemHrid, orderBooks, receivedAt);
         }
 
-        if (!marketDataCache) marketDataCache = {};
+        if (!marketDataCache) marketDataCache = getMarketData()?.marketData || {};
         if (!marketDataCache[itemHrid]) marketDataCache[itemHrid] = {};
 
         let priceChanged = false;
@@ -6992,16 +7138,12 @@
         }
         const mwiToolsMarket = readMWIToolsMarketData();
         if (mwiToolsMarket?.marketData && Object.keys(mwiToolsMarket.marketData).length > 0) {
-            marketDataCache = mwiToolsMarket.marketData;
-            mooncakeSetMarketDataUpdateTimestamp(
-                mwiToolsMarket.timestamp,
-                MOONCAKE_MARKET_DATA_UPDATE_SOURCE_MWI_TOOLS
-            );
+            mooncakeInstallMarketBase(mwiToolsMarket, MOONCAKE_MARKET_DATA_UPDATE_SOURCE_MWI_TOOLS);
             return mwiToolsMarket;
         }
         const coreMarket = readMWICoreMarketData();
         if (coreMarket?.marketData && Object.keys(coreMarket.marketData).length > 0) {
-            marketDataCache = coreMarket.marketData;
+            mooncakeInstallMarketBase(coreMarket);
             return coreMarket;
         }
         return null;
@@ -7841,7 +7983,7 @@
         for (const input of relation.shardInputs) {
             mooncakeTrackMarketPriceRead(input.itemHrid, marketData, targetHrid);
             const shardAsk = Number(marketData?.marketData?.[input.itemHrid]?.['0']?.a);
-            const shardCount = mooncakeGetRefinementShardQuantity(input.rawCount) / outputCount;
+            const shardCount = mooncakeGetRefinementShardQuantity(input.rawCount, relation.actionHrid) / outputCount;
             if (!(shardCount > 0)) continue;
             shardLines.push({ itemHrid: input.itemHrid, count: shardCount, price: shardAsk });
             if (!(Number.isFinite(shardAsk) && shardAsk > 0)) {
@@ -8244,10 +8386,8 @@
         return parseFloat(commaMatch[1].replace(/,/g, ''));
     }
 
-    function calcEnhancingSecondsPerAction(itemHrid) {
+    function calcEnhancingSecondsPerAction(itemHrid, playerParams = getPlayerEnhanceParams(), itemLevel = getBaseItemLevel(itemHrid)) {
         const BASE_SPEED = 12;
-        const playerParams = getPlayerEnhanceParams();
-        const itemLevel = getBaseItemLevel(itemHrid);
         const drinkConcentrationBonus = playerParams.drink_concentration_bonus || 0;
         const dcm = 1 + drinkConcentrationBonus / 100;
         const tea = playerParams;
@@ -8265,8 +8405,9 @@
         else if (tea.tea_ultra_enhancing) teaSpeed = 6;
         const communitySpeedBonus = Number(playerParams.community_enhancing_speed_bonus) || 0;
         const shrineSpeedBonus = Number(playerParams.guild_shrine_speed_bonus) || 0;
-        const totalSpeedBonus = levelBonus + equipBonus + obsBonus + teaSpeed * dcm + communitySpeedBonus + shrineSpeedBonus;
-        return BASE_SPEED / (1 + totalSpeedBonus / 100);
+        const totalSpeedBonus = levelBonus + equipBonus + obsBonus + teaSpeed * dcm + communitySpeedBonus + shrineSpeedBonus
+            + (Number(playerParams.talisman_speed) || 0);
+        return Math.max(3, BASE_SPEED / (1 + totalSpeedBonus / 100));
     }
 
     function calcEnhancingTimeSeconds(itemHrid, totalAttempts) {
@@ -8829,6 +8970,7 @@
             memo: new Map(),
             artisanMultiplier: mooncakeGetArtisanMaterialMultiplier(),
             materialPriceSources: materialSources,
+            productPriceSource: mooncakeNormalizeBaseItemCostPriceSource(policy?.product),
             resolveMaterialMarketPrice: (itemHrid, marketData) =>
                 mooncakeResolveMarketQuoteByPolicy(itemHrid, marketData, materialSources)
         };
@@ -8853,11 +8995,18 @@
         }
     }
 
+    function mooncakeCraftingProfileKey() {
+        // A comparison preset has one pouch for every recipe. The same
+        // enhancing stats in a live loadout may use another pouch to tailor.
+        return mooncakeEnhancementParamsOverride || config.virtual.enabled
+            ? 'virtual' : (mooncakeCharacterCalcSignature || 'live');
+    }
+
     function mooncakeGetBaseItemCostResolutionCacheKey(itemHrid, policy) {
         const artisanMultiplier = mooncakeGetArtisanMaterialMultiplier();
         return [
             mooncakeGetItemPricingRevision(itemHrid),
-            mooncakeCharacterCalcSignature || 'live',
+            mooncakeCraftingProfileKey(),
             Number.isFinite(artisanMultiplier) ? artisanMultiplier.toFixed(12) : 'default',
             policy.material.join(','),
             policy.product,
@@ -8876,19 +9025,19 @@
         return cache;
     }
 
-    function mooncakeGetArtisanMaterialMultiplier() {
-        const concentration = Math.max(0, Number(getDrinkConcentrationBonus()) || 0);
+    function mooncakeGetArtisanMaterialMultiplier(actionHrid) {
+        const concentration = Math.max(0, Number(getDrinkConcentrationBonus(actionHrid)) || 0);
         // 工匠茶基础减耗始终生效，暴饮之囊只放大这 10% 效果。
         return Math.max(0, 1 - 0.1 * (1 + concentration / 100));
     }
 
-    function mooncakeGetRecipeMaterialMultiplier(itemHrid, artisanMultiplier) {
+    function mooncakeGetRecipeMaterialMultiplier(itemHrid, artisanMultiplier, actionHrid) {
         // 大师、宗师护符材料昂贵且制作次数有限，按完整材料投入计价，
         // 不把工匠茶和暴饮之囊的期望减耗折算进本层配方。
         if (/^\/items\/(?:master|grandmaster)_.+_charm$/.test(itemHrid)) return 1;
-        return Number.isFinite(artisanMultiplier)
-            ? artisanMultiplier
-            : mooncakeGetArtisanMaterialMultiplier();
+        return actionHrid || !Number.isFinite(artisanMultiplier)
+            ? mooncakeGetArtisanMaterialMultiplier(actionHrid)
+            : artisanMultiplier;
     }
 
     function mooncakeGetCharmPreviousTierHrid(itemHrid) {
@@ -9011,7 +9160,8 @@
         nextProcessedItems.add(itemHrid);
         const recipeMaterialMultiplier = mooncakeGetRecipeMaterialMultiplier(
             itemHrid,
-            context.artisanMultiplier
+            context.artisanMultiplier,
+            recipe.actionHrid
         );
         let totalCost = 0;
 
@@ -9075,7 +9225,8 @@
         const outputCount = Math.max(1, Number(recipe.outputCount) || 1);
         const recipeMaterialMultiplier = mooncakeGetRecipeMaterialMultiplier(
             itemHrid,
-            context.artisanMultiplier
+            context.artisanMultiplier,
+            recipe.actionHrid
         );
 
         for (const input of recipe.inputs) {
@@ -9290,7 +9441,10 @@
             const actionHrid = `/actions/${actionType}/${itemName}`;
             if (initData.actionDetailMap?.hasOwnProperty(actionHrid)) {
                 const actionDetail = initData.actionDetailMap[actionHrid];
-                const recipe = { inputs: [], outputCount: 1, upgradeItemHrid: actionDetail.upgradeItemHrid };
+                const recipe = { actionHrid, inputs: [], outputCount: 1, upgradeItemHrid: actionDetail.upgradeItemHrid };
+                // A partial recipe must never price a refinement as shards alone.
+                if (itemHrid.endsWith('_refined') && !actionDetail.upgradeItemHrid &&
+                    !actionDetail.inputItems?.some(input => input.itemHrid === itemHrid.slice(0, -8))) return null;
 
                 if (actionDetail.upgradeItemHrid) {
                     // Keep the source, not only the HRID. An action can consume one
@@ -9325,6 +9479,29 @@
         return null;
     }
 
+    // The normal piece in a refinement is itself a finished +0 item. Use
+    // its selected ready-made side when comparing it with recursive crafting.
+    // Keep this decision shared by route pricing and the cost breakdown.
+    function mooncakeResolveRecipeInput(itemHrid, input, marketData, processedItems, context) {
+        const charm = mooncakeResolveCharmUpgradeInputCost(itemHrid, input, marketData, processedItems, context);
+        if (charm) return charm;
+
+        const refined = itemHrid.endsWith('_refined');
+        const productSource = refined && input.isFixedUpgradeItem === true && context.productPriceSource;
+        const marketPrice = productSource
+            ? mooncakeGetBaseItemCostPolicyQuote(input.itemHrid, marketData, productSource)
+            : mooncakeResolveCraftingContextMarketPrice(context, input.itemHrid, marketData);
+        const craftingCost = refined || !(marketPrice > 0)
+            ? getCraftingCost(input.itemHrid, marketData, processedItems, context)
+            : 0;
+        const useCraft = craftingCost > 0 && (!(marketPrice > 0) || craftingCost < marketPrice);
+        return {
+            price: useCraft ? craftingCost : marketPrice,
+            source: useCraft ? 'craft' : 'quote',
+            marketPrice, craftingCost, productSource
+        };
+    }
+
     function getCraftingCost(itemHrid, marketData, processedItems = new Set(), costContext = null) {
         try {
             if (!itemHrid || processedItems.has(itemHrid)) return 0;
@@ -9357,7 +9534,8 @@
 
             const recipeMaterialMultiplier = mooncakeGetRecipeMaterialMultiplier(
                 itemHrid,
-                context.artisanMultiplier
+                context.artisanMultiplier,
+                recipe.actionHrid
             );
             let totalCost = 0;
             for (const input of recipe.inputs) {
@@ -9365,30 +9543,7 @@
                 if (!input?.itemHrid || !(count > 0)) return rememberCost(0);
 
                 const isFixedUpgradeItem = input.isFixedUpgradeItem === true;
-                let price = 0;
-                const charmUpgradeCost = mooncakeResolveCharmUpgradeInputCost(
-                    itemHrid,
-                    input,
-                    marketData,
-                    nextProcessedItems,
-                    context
-                );
-
-                if (charmUpgradeCost) {
-                    price = charmUpgradeCost.price;
-                } else {
-                    const marketPrice = mooncakeResolveCraftingContextMarketPrice(context, input.itemHrid, marketData);
-                    const needsCraftComparison = itemHrid.includes('_refined') || !(marketPrice > 0);
-                    const craftingCost = needsCraftComparison
-                        ? getCraftingCost(input.itemHrid, marketData, nextProcessedItems, context)
-                        : 0;
-
-                    if (itemHrid.includes('_refined')) {
-                        price = mooncakeChooseLowerPositiveCost(marketPrice, craftingCost);
-                    } else {
-                        price = marketPrice > 0 ? marketPrice : craftingCost;
-                    }
-                }
+                const { price } = mooncakeResolveRecipeInput(itemHrid, input, marketData, nextProcessedItems, context);
 
                 // A missing input must invalidate the recipe rather than silently
                 // treating that material as free.
@@ -9442,18 +9597,18 @@
               '/items/purdoras_box_skilling': '紫多拉之盒（生活）',
               '/items/purdoras_box_combat': '紫多拉之盒（战斗）',
               '/items/labyrinth_refinement_chest': '迷宫精炼宝箱',
-              '/items/seal_of_gathering': '采集封印',
-              '/items/seal_of_gourmet': '美食封印',
-              '/items/seal_of_processing': '加工封印',
-              '/items/seal_of_efficiency': '效率封印',
-              '/items/seal_of_action_speed': '行动速度封印',
-              '/items/seal_of_combat_drop': '战斗掉落封印',
-              '/items/seal_of_attack_speed': '攻击速度封印',
-              '/items/seal_of_cast_speed': '施法速度封印',
-              '/items/seal_of_damage': '伤害封印',
-              '/items/seal_of_critical_rate': '暴击率封印',
-              '/items/seal_of_wisdom': '经验封印',
-              '/items/seal_of_rare_find': '稀有发现封印',
+              '/items/seal_of_gathering': '采集卷轴',
+              '/items/seal_of_gourmet': '美食卷轴',
+              '/items/seal_of_processing': '加工卷轴',
+              '/items/seal_of_efficiency': '效率卷轴',
+              '/items/seal_of_action_speed': '行动速度卷轴',
+              '/items/seal_of_combat_drop': '战斗掉落卷轴',
+              '/items/seal_of_attack_speed': '攻击速度卷轴',
+              '/items/seal_of_cast_speed': '施法速度卷轴',
+              '/items/seal_of_damage': '伤害卷轴',
+              '/items/seal_of_critical_rate': '暴击率卷轴',
+              '/items/seal_of_wisdom': '经验卷轴',
+              '/items/seal_of_rare_find': '稀有发现卷轴',
               '/items/blue_key_fragment': '蓝色钥匙碎片',
               '/items/green_key_fragment': '绿色钥匙碎片',
               '/items/purple_key_fragment': '紫色钥匙碎片',
@@ -9625,11 +9780,11 @@
               '/items/spiked_bulwark': '尖刺重盾',
               '/items/werewolf_slasher': '狼人关刀',
               '/items/griffin_bulwark': '狮鹫重盾',
-              '/items/griffin_bulwark_refined': '狮鹫重盾（精）',
+              '/items/griffin_bulwark_refined': '狮鹫重盾 ★',
               '/items/gobo_shooter': '哥布林弹弓',
               '/items/vampiric_bow': '吸血弓',
               '/items/cursed_bow': '咒怨之弓',
-              '/items/cursed_bow_refined': '咒怨之弓（精）',
+              '/items/cursed_bow_refined': '咒怨之弓 ★',
               '/items/gobo_boomstick': '哥布林火棍',
               '/items/cheese_bulwark': '奶酪重盾',
               '/items/verdant_bulwark': '翠绿重盾',
@@ -9648,23 +9803,23 @@
               '/items/stalactite_spear': '石钟长枪',
               '/items/granite_bludgeon': '花岗岩大棒',
               '/items/furious_spear': '狂怒长枪',
-              '/items/furious_spear_refined': '狂怒长枪（精）',
+              '/items/furious_spear_refined': '狂怒长枪 ★',
               '/items/regal_sword': '君王之剑',
-              '/items/regal_sword_refined': '君王之剑（精）',
+              '/items/regal_sword_refined': '君王之剑 ★',
               '/items/chaotic_flail': '混沌连枷',
-              '/items/chaotic_flail_refined': '混沌连枷（精）',
+              '/items/chaotic_flail_refined': '混沌连枷 ★',
               '/items/soul_hunter_crossbow': '灵魂猎手弩',
               '/items/sundering_crossbow': '裂空之弩',
-              '/items/sundering_crossbow_refined': '裂空之弩（精）',
+              '/items/sundering_crossbow_refined': '裂空之弩 ★',
               '/items/frost_staff': '冰霜法杖',
               '/items/infernal_battlestaff': '炼狱法杖',
               '/items/jackalope_staff': '鹿角兔之杖',
               '/items/rippling_trident': '涟漪三叉戟',
-              '/items/rippling_trident_refined': '涟漪三叉戟（精）',
+              '/items/rippling_trident_refined': '涟漪三叉戟 ★',
               '/items/blooming_trident': '绽放三叉戟',
-              '/items/blooming_trident_refined': '绽放三叉戟（精）',
+              '/items/blooming_trident_refined': '绽放三叉戟 ★',
               '/items/blazing_trident': '炽焰三叉戟',
-              '/items/blazing_trident_refined': '炽焰三叉戟（精）',
+              '/items/blazing_trident_refined': '炽焰三叉戟 ★',
               '/items/cheese_sword': '奶酪剑',
               '/items/verdant_sword': '翠绿剑',
               '/items/azure_sword': '蔚蓝剑',
@@ -9720,14 +9875,14 @@
               '/items/gobo_defender': '哥布林防御者',
               '/items/vampire_fang_dirk': '吸血鬼短剑',
               '/items/knights_aegis': '骑士盾',
-              '/items/knights_aegis_refined': '骑士盾（精）',
+              '/items/knights_aegis_refined': '骑士盾 ★',
               '/items/treant_shield': '树人盾',
               '/items/manticore_shield': '蝎狮盾',
               '/items/tome_of_healing': '治疗之书',
               '/items/tome_of_the_elements': '元素之书',
               '/items/watchful_relic': '警戒遗物',
               '/items/bishops_codex': '主教法典',
-              '/items/bishops_codex_refined': '主教法典（精）',
+              '/items/bishops_codex_refined': '主教法典 ★',
               '/items/cheese_buckler': '奶酪圆盾',
               '/items/verdant_buckler': '翠绿圆盾',
               '/items/azure_buckler': '蔚蓝圆盾',
@@ -9743,29 +9898,29 @@
               '/items/redwood_shield': '红杉盾',
               '/items/arcane_shield': '神秘盾',
               '/items/gatherer_cape': '采集者披风',
-              '/items/gatherer_cape_refined': '采集者披风（精）',
+              '/items/gatherer_cape_refined': '采集者披风 ★',
               '/items/artificer_cape': '工匠披风',
-              '/items/artificer_cape_refined': '工匠披风（精）',
-              '/items/culinary_cape': '烹饪披风',
-              '/items/culinary_cape_refined': '烹饪披风（精）',
+              '/items/artificer_cape_refined': '工匠披风 ★',
+              '/items/culinary_cape': '厨师披风',
+              '/items/culinary_cape_refined': '厨师披风 ★',
               '/items/chance_cape': '机缘披风',
-              '/items/chance_cape_refined': '机缘披风（精）',
-              '/items/sinister_cape': '阴森斗篷',
-              '/items/sinister_cape_refined': '阴森斗篷（精）',
+              '/items/chance_cape_refined': '机缘披风 ★',
+              '/items/sinister_cape': '阴森披风',
+              '/items/sinister_cape_refined': '阴森披风 ★',
               '/items/chimerical_quiver': '奇幻箭袋',
-              '/items/chimerical_quiver_refined': '奇幻箭袋（精）',
+              '/items/chimerical_quiver_refined': '奇幻箭袋 ★',
               '/items/enchanted_cloak': '秘法披风',
-              '/items/enchanted_cloak_refined': '秘法披风（精）',
+              '/items/enchanted_cloak_refined': '秘法披风 ★',
               '/items/red_culinary_hat': '红色厨师帽',
               '/items/snail_shell_helmet': '蜗牛壳头盔',
               '/items/vision_helmet': '视觉头盔',
               '/items/fluffy_red_hat': '蓬松红帽子',
               '/items/corsair_helmet': '掠夺者头盔',
-              '/items/corsair_helmet_refined': '掠夺者头盔（精）',
+              '/items/corsair_helmet_refined': '掠夺者头盔 ★',
               '/items/acrobatic_hood': '杂技师兜帽',
-              '/items/acrobatic_hood_refined': '杂技师兜帽（精）',
+              '/items/acrobatic_hood_refined': '杂技师兜帽 ★',
               '/items/magicians_hat': '魔术师帽',
-              '/items/magicians_hat_refined': '魔术师帽（精）',
+              '/items/magicians_hat_refined': '魔术师帽 ★',
               '/items/cheese_helmet': '奶酪头盔',
               '/items/verdant_helmet': '翠绿头盔',
               '/items/azure_helmet': '蔚蓝头盔',
@@ -9798,23 +9953,23 @@
               '/items/colossus_plate_body': '巨像胸甲',
               '/items/demonic_plate_body': '恶魔胸甲',
               '/items/anchorbound_plate_body': '锚定胸甲',
-              '/items/anchorbound_plate_body_refined': '锚定胸甲（精）',
+              '/items/anchorbound_plate_body_refined': '锚定胸甲 ★',
               '/items/maelstrom_plate_body': '怒涛胸甲',
-              '/items/maelstrom_plate_body_refined': '怒涛胸甲（精）',
+              '/items/maelstrom_plate_body_refined': '怒涛胸甲 ★',
               '/items/marine_tunic': '海洋皮衣',
               '/items/revenant_tunic': '亡灵皮衣',
               '/items/griffin_tunic': '狮鹫皮衣',
               '/items/kraken_tunic': '克拉肯皮衣',
-              '/items/kraken_tunic_refined': '克拉肯皮衣（精）',
+              '/items/kraken_tunic_refined': '克拉肯皮衣 ★',
               '/items/icy_robe_top': '冰霜袍服',
               '/items/flaming_robe_top': '烈焰袍服',
               '/items/luna_robe_top': '月神袍服',
               '/items/royal_water_robe_top': '皇家水系袍服',
-              '/items/royal_water_robe_top_refined': '皇家水系袍服（精）',
+              '/items/royal_water_robe_top_refined': '皇家水系袍服 ★',
               '/items/royal_nature_robe_top': '皇家自然系袍服',
-              '/items/royal_nature_robe_top_refined': '皇家自然系袍服（精）',
+              '/items/royal_nature_robe_top_refined': '皇家自然系袍服 ★',
               '/items/royal_fire_robe_top': '皇家火系袍服',
-              '/items/royal_fire_robe_top_refined': '皇家火系袍服（精）',
+              '/items/royal_fire_robe_top_refined': '皇家火系袍服 ★',
               '/items/cheese_plate_body': '奶酪胸甲',
               '/items/verdant_plate_body': '翠绿胸甲',
               '/items/azure_plate_body': '蔚蓝胸甲',
@@ -9846,23 +10001,23 @@
               '/items/colossus_plate_legs': '巨像腿甲',
               '/items/demonic_plate_legs': '恶魔腿甲',
               '/items/anchorbound_plate_legs': '锚定腿甲',
-              '/items/anchorbound_plate_legs_refined': '锚定腿甲（精）',
+              '/items/anchorbound_plate_legs_refined': '锚定腿甲 ★',
               '/items/maelstrom_plate_legs': '怒涛腿甲',
-              '/items/maelstrom_plate_legs_refined': '怒涛腿甲（精）',
+              '/items/maelstrom_plate_legs_refined': '怒涛腿甲 ★',
               '/items/marine_chaps': '航海皮裤',
               '/items/revenant_chaps': '亡灵皮裤',
               '/items/griffin_chaps': '狮鹫皮裤',
               '/items/kraken_chaps': '克拉肯皮裤',
-              '/items/kraken_chaps_refined': '克拉肯皮裤（精）',
+              '/items/kraken_chaps_refined': '克拉肯皮裤 ★',
               '/items/icy_robe_bottoms': '冰霜袍裙',
               '/items/flaming_robe_bottoms': '烈焰袍裙',
               '/items/luna_robe_bottoms': '月神袍裙',
               '/items/royal_water_robe_bottoms': '皇家水系袍裙',
-              '/items/royal_water_robe_bottoms_refined': '皇家水系袍裙（精）',
+              '/items/royal_water_robe_bottoms_refined': '皇家水系袍裙 ★',
               '/items/royal_nature_robe_bottoms': '皇家自然系袍裙',
-              '/items/royal_nature_robe_bottoms_refined': '皇家自然系袍裙（精）',
+              '/items/royal_nature_robe_bottoms_refined': '皇家自然系袍裙 ★',
               '/items/royal_fire_robe_bottoms': '皇家火系袍裙',
-              '/items/royal_fire_robe_bottoms_refined': '皇家火系袍裙（精）',
+              '/items/royal_fire_robe_bottoms_refined': '皇家火系袍裙 ★',
               '/items/cheese_plate_legs': '奶酪腿甲',
               '/items/verdant_plate_legs': '翠绿腿甲',
               '/items/azure_plate_legs': '蔚蓝腿甲',
@@ -9881,14 +10036,20 @@
               '/items/silk_robe_bottoms': '丝绸袍裙',
               '/items/radiant_robe_bottoms': '光辉袍裙',
               '/items/enchanted_gloves': '附魔手套',
+              '/items/explorers_gloves': '探索家手套',
+              '/items/explorers_gloves_refined': '探索家手套 ★',
+              '/items/talisman_belt': '符石腰带',
+              '/items/dragon_belt': '巨龙腰带',
+              '/items/orions_belt': '猎户腰带',
+              '/items/orions_belt_refined': '猎户腰带 ★',
               '/items/pincer_gloves': '蟹钳手套',
               '/items/panda_gloves': '熊猫手套',
               '/items/magnetic_gloves': '磁力手套',
               '/items/dodocamel_gauntlets': '渡渡驼护手',
-              '/items/dodocamel_gauntlets_refined': '渡渡驼护手（精）',
+              '/items/dodocamel_gauntlets_refined': '渡渡驼护手 ★',
               '/items/sighted_bracers': '瞄准护腕',
               '/items/marksman_bracers': '神射护腕',
-              '/items/marksman_bracers_refined': '神射护腕（精）',
+              '/items/marksman_bracers_refined': '神射护腕 ★',
               '/items/chrono_gloves': '时空手套',
               '/items/cheese_gauntlets': '奶酪护手',
               '/items/verdant_gauntlets': '翠绿护手',
@@ -9913,13 +10074,13 @@
               '/items/grizzly_bear_shoes': '棕熊鞋',
               '/items/polar_bear_shoes': '北极熊鞋',
               '/items/pathbreaker_boots': '开路者靴',
-              '/items/pathbreaker_boots_refined': '开路者靴（精）',
+              '/items/pathbreaker_boots_refined': '开路者靴 ★',
               '/items/centaur_boots': '半人马靴',
               '/items/pathfinder_boots': '探路者靴',
-              '/items/pathfinder_boots_refined': '探路者靴（精）',
+              '/items/pathfinder_boots_refined': '探路者靴 ★',
               '/items/sorcerer_boots': '巫师靴',
               '/items/pathseeker_boots': '寻路者靴',
-              '/items/pathseeker_boots_refined': '寻路者靴（精）',
+              '/items/pathseeker_boots_refined': '寻路者靴 ★',
               '/items/cheese_boots': '奶酪靴',
               '/items/verdant_boots': '翠绿靴',
               '/items/azure_boots': '蔚蓝靴',
@@ -10342,15 +10503,15 @@
               '/items/shard_of_protection': '保护碎片',
               '/items/mirror_of_protection': '保护之镜',
               '/items/philosophers_mirror': '贤者之镜',
-              '/items/basic_torch': '基础火炬',
-              '/items/advanced_torch': '进阶火炬',
-              '/items/expert_torch': '专家火炬',
+              '/items/basic_torch': '基础火把',
+              '/items/advanced_torch': '进阶火把',
+              '/items/expert_torch': '专家火把',
               '/items/basic_shroud': '基础斗篷',
               '/items/advanced_shroud': '进阶斗篷',
               '/items/expert_shroud': '专家斗篷',
-              '/items/basic_beacon': '基础信标',
-              '/items/advanced_beacon': '进阶信标',
-              '/items/expert_beacon': '专家信标',
+              '/items/basic_beacon': '基础探照灯',
+              '/items/advanced_beacon': '进阶探照灯',
+              '/items/expert_beacon': '专家探照灯',
               '/items/basic_food_crate': '基础食物箱',
               '/items/advanced_food_crate': '进阶食物箱',
               '/items/expert_food_crate': '专家食物箱',
@@ -10359,7 +10520,72 @@
               '/items/expert_tea_crate': '专家茶叶箱',
               '/items/basic_coffee_crate': '基础咖啡箱',
               '/items/advanced_coffee_crate': '进阶咖啡箱',
-              '/items/expert_coffee_crate': '专家咖啡箱'
+              '/items/expert_coffee_crate': '专家咖啡箱',
+              '/items/advanced_talisman_core': '高级符石核心',
+              '/items/ancient_log': '远古原木',
+              '/items/ancient_lumber': '远古木板',
+              '/items/attunement_orb': '调谐灵珠',
+              '/items/balance_rune': '平衡符文',
+              '/items/basic_talisman_core': '基础符石核心',
+              '/items/binding_orb': '锁定灵珠',
+              '/items/blue_guild_credit': '蓝色公会信用点',
+              '/items/brown_guild_credit': '棕色公会信用点',
+              '/items/change_rune': '变化符文',
+              '/items/chaos_rune': '混沌符文',
+              '/items/constellation_chest': '星座宝箱',
+              '/items/constellation_chest_key': '星座宝箱钥匙',
+              '/items/constellation_entry_key': '星座钥匙',
+              '/items/constellation_essence': '星座精华',
+              '/items/constellation_refinement_chest': '星座精炼宝箱',
+              '/items/constellation_refinement_shard': '星座精炼碎片',
+              '/items/constellation_token': '星座代币',
+              '/items/creation_rune': '创造符文',
+              '/items/destruction_rune': '毁灭符文',
+              '/items/dracos_eye': '天龙之眼',
+              '/items/dragon_claw': '龙爪',
+              '/items/dragon_hide': '龙皮',
+              '/items/dragon_key_fragment': '巨龙钥匙碎片',
+              '/items/dragon_leather': '龙皮革',
+              '/items/dragon_scale': '龙鳞',
+              '/items/dragon_scale_coffee': '龙鳞咖啡',
+              '/items/elder_eye': '远古巨龙之眼',
+              '/items/eternal_cheese': '永恒奶酪',
+              '/items/eternal_milk': '永恒牛奶',
+              '/items/ethereal_fabric': '空灵布料',
+              '/items/ethereal_fiber': '空灵纤维',
+              '/items/exchange_orb': '置换灵珠',
+              '/items/expert_talisman_core': '专家符石核心',
+              '/items/explorers_boots': '探索家靴',
+              '/items/explorers_boots_refined': '探索家靴 ★',
+              '/items/explorers_compass': '探索家罗盘',
+              '/items/explorers_hat': '探索家帽',
+              '/items/explorers_hat_refined': '探索家帽 ★',
+              '/items/explorers_watch': '探索家手环',
+              '/items/explorers_watch_refined': '探索家手环 ★',
+              '/items/focus_orb': '专注灵珠',
+              '/items/gemini_gloves': '双子手套',
+              '/items/gemini_gloves_refined': '双子手套 ★',
+              '/items/gemini_sigil': '双子印记',
+              '/items/gold_guild_credit': '金色公会信用点',
+              '/items/green_guild_credit': '绿色公会信用点',
+              '/items/guild_token': '公会代币',
+              '/items/infinity_rune': '无限符文',
+              '/items/mutation_orb': '突变灵珠',
+              '/items/orions_light': '猎户之光',
+              '/items/orions_shield': '猎户盾',
+              '/items/orions_shield_refined': '猎户盾 ★',
+              '/items/orions_star': '猎户之星',
+              '/items/power_rune': '力量符文',
+              '/items/purity_rune': '纯净符文',
+              '/items/purple_guild_credit': '紫色公会信用点',
+              '/items/red_guild_credit': '红色公会信用点',
+              '/items/reforging_orb': '重铸灵珠',
+              '/items/reshaping_orb': '重塑灵珠',
+              '/items/silver_guild_credit': '银色公会信用点',
+              '/items/taurus_horn': '金牛之角',
+              '/items/taurus_slasher': '金牛关刀',
+              '/items/taurus_slasher_refined': '金牛关刀 ★',
+              '/items/white_guild_credit': '白色公会信用点'
     };
     // ======================
     // 物品名称映射
@@ -10367,6 +10593,32 @@
 
     const itemNameToHrid = new Map();
     const zhNameToHrid = new Map(Object.entries(ZHItemNames).map(([hrid, name]) => [name, hrid]));
+    // Earlier Chinese labels can still occur in saved logs and other plugins.
+    for (const [hrid, name] of Object.entries({
+        '/items/seal_of_gathering': '采集封印',
+        '/items/seal_of_gourmet': '美食封印',
+        '/items/seal_of_processing': '加工封印',
+        '/items/seal_of_efficiency': '效率封印',
+        '/items/seal_of_action_speed': '行动速度封印',
+        '/items/seal_of_combat_drop': '战斗掉落封印',
+        '/items/seal_of_attack_speed': '攻击速度封印',
+        '/items/seal_of_cast_speed': '施法速度封印',
+        '/items/seal_of_damage': '伤害封印',
+        '/items/seal_of_critical_rate': '暴击率封印',
+        '/items/seal_of_wisdom': '经验封印',
+        '/items/seal_of_rare_find': '稀有发现封印',
+        '/items/culinary_cape': '烹饪披风',
+        '/items/sinister_cape': '阴森斗篷',
+        '/items/basic_torch': '基础火炬',
+        '/items/advanced_torch': '进阶火炬',
+        '/items/expert_torch': '专家火炬',
+        '/items/basic_beacon': '基础信标',
+        '/items/advanced_beacon': '进阶信标',
+        '/items/expert_beacon': '专家信标'
+    })) {
+        zhNameToHrid.set(name, hrid);
+        if (ZHItemNames[hrid + '_refined']) zhNameToHrid.set(name + ' ★', hrid + '_refined');
+    }
     let indexedItemDetails = null;
 
     function mooncakeEnsureItemDetailMap() {
@@ -10375,6 +10627,7 @@
     }
 
     function buildItemMaps() {
+        mooncakeEnsureItemDetailMap();
         if (indexedItemDetails === itemDetailMap) return;
         itemNameToHrid.clear();
         for (const [hrid, item] of Object.entries(itemDetailMap || {})) {
@@ -10384,8 +10637,13 @@
     }
 
     function mooncakeNormalizeEnhancementLootItemName(itemName) {
+        // A star before the level belongs to a refined item's name. A star
+        // after the level (or before the name) is a favorite marker.
         return String(itemName || '')
-            .replace(/[★☆✦✧]/g, '')
+            .replace(/[☆✦✧]/g, '')
+            .replace(/^[\s★]+/, '')
+            .replace(/(\+\d+)[\s★]+$/, '$1')
+            .replace(/（精）|★+/g, ' ★ ')
             .replace(/\s+/g, ' ')
             .trim();
     }
@@ -10398,7 +10656,10 @@
             .trim();
 
         buildItemMaps();
-        return itemNameToHrid.get(cleanName) || zhNameToHrid.get(cleanName) || null;
+        const exact = itemNameToHrid.get(cleanName) || zhNameToHrid.get(cleanName);
+        if (exact || !cleanName.endsWith(' ★')) return exact || null;
+        const unmarked = cleanName.slice(0, -2);
+        return itemNameToHrid.get(unmarked) || zhNameToHrid.get(unmarked) || null;
     }
 
     // ======================
@@ -10490,6 +10751,8 @@
     let mooncakeGuildShrineMaxLevel = null;
     let characterGuildEnhancingBuffs = [];
     let characterGuildShrineSpeed = { level: 0, bonus: 0 };
+    let mooncakeGearState = mooncakeNewGearState();
+    let mooncakeGearDefinitions = null;
     let itemDetailMap = null;
     let mooncakeEnhanceSnapshot = null;
     let mooncakeCharacterActions = [];
@@ -10581,8 +10844,170 @@
         return result;
     }
 
+    function mooncakeNewGearState() {
+        return { loadouts: {}, stones: new Map(), owned: new Map(), selected: new Map(), form: null, pouches: {} };
+    }
+
+    function mooncakeGearBelongsToCharacter(record) {
+        const owner = record?.characterID ?? record?.characterId;
+        return owner == null || String(owner) === mooncakeCharacterId;
+    }
+
+    function mooncakeLoadoutItem(slot, value) {
+        const parts = typeof value === 'string' ? value.split('::') : null;
+        const itemHrid = parts ? (parts.length === 1 ? parts[0] : parts.at(-2)) : value?.itemHrid;
+        if (!itemHrid?.startsWith('/items/')) return null;
+        return {
+            itemLocationHrid: slot.startsWith('/') ? slot : '/item_locations/' + slot,
+            itemHrid, enhancementLevel: Number(parts ? parts.at(-1) : value.enhancementLevel) || 0
+        };
+    }
+
+    // Only index inventory entries referenced by a saved loadout. Count-only
+    // deltas do not alter the set of available enhancement levels.
+    function mooncakeIndexLoadoutItems() {
+        const owned = new Map();
+        for (const loadout of Object.values(mooncakeGearState.loadouts)) {
+            for (const [slot, value] of mooncakeCollectionEntries(loadout?.wearableMap)) {
+                const entry = mooncakeLoadoutItem(slot, value);
+                if (entry) owned.set(entry.itemHrid, []);
+            }
+        }
+        if (owned.size) {
+            for (const group of [characterItems, characterInventoryItems]) {
+                for (const item of group || []) {
+                    if (item && Number(item.count ?? 1) > 0) owned.get(item.itemHrid)?.push(item);
+                }
+            }
+        }
+        mooncakeGearState.owned = owned;
+    }
+
+    function mooncakeSelectLoadout(actionType, requested) {
+        const choices = Object.entries(mooncakeGearState.loadouts)
+            .filter(([, entry]) => entry && (!entry.actionTypeHrid || entry.actionTypeHrid === actionType));
+        if (requested != null) {
+            if (String(requested) === '0' || requested === '') return null;
+            const match = choices.find(([key]) => key === String(requested)) ||
+                choices.find(([, entry]) => String(entry.id) === String(requested));
+            return match?.[1] || null;
+        }
+        const specific = choices.filter(([, entry]) => entry.actionTypeHrid === actionType);
+        return specific.find(([, entry]) => entry.isDefault)?.[1] ||
+            choices.find(([, entry]) => !entry.actionTypeHrid && entry.isDefault)?.[1] || null;
+    }
+
+    function mooncakeActionGear(actionType, requested) {
+        const state = mooncakeGearState;
+        if (requested === undefined) requested = state.form?.type === actionType ? state.form.id : state.selected.get(actionType);
+        const loadout = mooncakeSelectLoadout(actionType, requested);
+        const items = [];
+        const missing = [];
+        if (loadout) {
+            for (const [slot, value] of mooncakeCollectionEntries(loadout.wearableMap)) {
+                const entry = mooncakeLoadoutItem(slot, value);
+                if (!entry) continue;
+                let best = null;
+                for (const item of state.owned.get(entry.itemHrid) || []) {
+                    if (item.itemLocationHrid !== entry.itemLocationHrid && item.itemLocationHrid !== '/item_locations/inventory') continue;
+                    const level = Number(item.enhancementLevel) || 0;
+                    if (loadout.useExactEnhancement && level !== entry.enhancementLevel) continue;
+                    if (best == null || level > best) best = level;
+                }
+                const requirements = itemDetailMap?.[entry.itemHrid]?.equipmentDetail?.levelRequirements;
+                const unavailable = Array.isArray(requirements) && requirements.some(requirement => {
+                    const skill = characterSkills?.find(s => (s?.skillHrid || s?.hrid) === requirement.skillHrid);
+                    if (skill) return Number(skill.level) < Number(requirement.level);
+                    if (requirement.skillHrid !== '/skills/total_level' || !characterSkills?.length) return false;
+                    const all = (mooncakeGearDefinitions || getInitClientData())?.skillDetailMap;
+                    const skills = Object.keys(all || {}).filter(key => key !== '/skills/total_level');
+                    const levels = new Map(characterSkills.map(s => [s.skillHrid || s.hrid, Number(s.level)]));
+                    if (!skills.length || !skills.every(key => Number.isFinite(levels.get(key)))) return false;
+                    return skills.reduce((total, key) => total + levels.get(key), 0) < Number(requirement.level);
+                });
+                if (best == null || unavailable) missing.push(entry.itemHrid);
+                else items.push({ ...entry, enhancementLevel: best });
+            }
+        } else {
+            items.push(...mooncakeRelevantCharacterItems(characterItems));
+        }
+        const belt = items.find(item => item.itemLocationHrid === '/item_locations/belt');
+        const slots = belt ? mooncakeBeltStats(belt.itemHrid, belt.enhancementLevel).slots : 0;
+        const ids = loadout?.talismanIdMap;
+        const stones = [];
+        const used = new Set();
+        let incomplete = false;
+        if (slots && loadout && !mooncakeCollectionValues(ids).some(id => Number(id) > 0)) {
+            incomplete = ids == null || Object.values(state.loadouts).some(other =>
+                mooncakeCollectionValues(other?.talismanIdMap).some(id => Number(id) > 0));
+        }
+        for (let slot = 1; slot <= slots; slot++) {
+            const id = mooncakeGetMapEntry(ids, slot) ?? mooncakeGetMapEntry(ids, String(slot));
+            const stone = loadout ? state.stones.get(String(id)) :
+                [...state.stones.values()].find(t => Number(t.slotIndex) === slot && t.talismanTypeHrid === '/talisman_types/skilling');
+            if (!stone || used.has(stone.id) || !stone.talismanTypeHrid ||
+                !Array.isArray(stone.modifiers) || !stone.modifiers.length) {
+                if (Number(id) > 0 || stone) incomplete = true;
+                stones.push([]);
+            } else {
+                used.add(stone.id);
+                stones.push(stone.talismanTypeHrid === '/talisman_types/skilling' ? stone.modifiers : []);
+            }
+        }
+        return { items, belt, stones, loadout, missing, incomplete, requested };
+    }
+
+    function mooncakeSyncActionGear(actions) {
+        const state = mooncakeGearState;
+        const selected = new Map();
+        for (const action of actions) {
+            if (action.isDone) continue;
+            const id = action.characterLoadoutID ?? action.characterLoadoutId ?? action.loadoutId;
+            if (id == null) continue;
+            const type = action.actionTypeHrid || '/action_types/' + String(action.actionHrid).split('/')[2];
+            if (!selected.has(type)) selected.set(type, String(id));
+        }
+        const type = MOONCAKE_ENHANCING_ACTION_TYPE_HRID;
+        const changed = selected.get(type) !== state.selected.get(type);
+        const otherChanged = !changed && (selected.size !== state.selected.size ||
+            [...selected].some(([key, value]) => value !== state.selected.get(key)));
+        state.selected = selected;
+        if ((changed || otherChanged) && Object.keys(state.loadouts).length) {
+            mooncakeApplyCharacterData({ gearSelectionChanged: true }, 'action');
+        }
+    }
+
+    function mooncakeReadLoadoutForm(element) {
+        const key = element && mooncakeGetFiberKey(element);
+        for (let fiber = key && element[key]; fiber; fiber = fiber.return) {
+            const owner = fiber.stateNode;
+            const id = owner?.state?.selectedCharacterLoadoutId;
+            const type = owner?.props?.actionDetail?.type;
+            if (id != null && type?.startsWith('/action_types/')) return { type, id: String(id) };
+        }
+        return null;
+    }
+
+    function mooncakeSyncLoadoutForm(panel, current = false) {
+        const state = mooncakeGearState;
+        if (!state.form && !Object.keys(state.loadouts).length) return;
+        const detail = current ? null : panel?.querySelector?.('[class*="SkillActionDetail_"]');
+        const form = current ? null : mooncakeReadLoadoutForm(detail) || mooncakeReadLoadoutForm(panel);
+        if (form?.id === state.form?.id && form?.type === state.form?.type) return;
+        const previous = state.form;
+        state.form = form;
+        if (previous?.type === MOONCAKE_ENHANCING_ACTION_TYPE_HRID || form?.type === MOONCAKE_ENHANCING_ACTION_TYPE_HRID) {
+            mooncakeApplyCharacterData({ gearSelectionChanged: true }, 'action-form');
+        }
+    }
+
+
     function mooncakeGetEnhancingDrinkHrids() {
-        const slots = mooncakeGetMapEntry(characterActionTypeDrinkSlotsMap, MOONCAKE_ENHANCING_ACTION_TYPE_HRID);
+        const state = mooncakeGearState;
+        const type = MOONCAKE_ENHANCING_ACTION_TYPE_HRID;
+        const loadout = mooncakeSelectLoadout(type, state.form?.type === type ? state.form.id : state.selected.get(type));
+        const slots = loadout?.actionTypeHrid === type && loadout.drinkItemHrids?.some(Boolean)
+            ? loadout.drinkItemHrids : mooncakeGetMapEntry(characterActionTypeDrinkSlotsMap, type);
         return [...mooncakeCollectItemHrids(slots)].sort();
     }
 
@@ -10622,12 +11047,28 @@
         const enhancingLevel = Number(skills.find(skill =>
             (skill?.skillHrid || skill?.hrid) === '/skills/enhancing'
         )?.level) || 0;
-        const items = mooncakeRelevantCharacterItems(characterItems)
+        const gear = mooncakeActionGear(MOONCAKE_ENHANCING_ACTION_TYPE_HRID);
+        // Resolve per-skill pouches on gear/selection changes, outside the
+        // recursive material pricing loop. -1 denotes an unequipped pouch.
+        const pouches = {};
+        if (Object.keys(mooncakeGearState.loadouts).length) {
+            for (const skill of ['cheesesmithing', 'crafting', 'tailoring', 'cooking', 'brewing']) {
+                const type = '/action_types/' + skill;
+                const id = mooncakeGearState.selected.get(type);
+                if (!mooncakeSelectLoadout(type, id)) continue;
+                const pouch = mooncakeActionGear(type, id).items.find(item => item.itemHrid === '/items/guzzling_pouch');
+                pouches[skill] = pouch?.enhancementLevel ?? -1;
+            }
+        }
+        mooncakeGearState.pouches = pouches;
+        const items = gear.items
             .filter(item => {
                 const hrid = String(item?.itemHrid || '');
                 const stats = itemDetailMap?.[hrid]?.equipmentDetail?.noncombatStats;
                 return hrid.includes('enhancer') ||
                     hrid === '/items/enchanted_gloves' ||
+                    hrid.startsWith('/items/explorers_gloves') ||
+                    item.itemLocationHrid === '/item_locations/belt' ||
                     hrid === '/items/guzzling_pouch' ||
                     hrid === '/items/necklace_of_speed' ||
                     hrid === '/items/philosophers_necklace' ||
@@ -10644,6 +11085,9 @@
             mooncakeGetAchievementTierState('/achievement_tiers/champion'),
             mooncakeGetLiveEnhancingCommunityBuffLevel(),
             ...(characterGuildShrineSpeed.bonus ? [characterGuildShrineSpeed.bonus] : []),
+            ...(Object.keys(pouches).length ? [pouches] : []),
+            ...(gear.belt || gear.loadout ? [[gear.loadout?.id, gear.stones, gear.incomplete, gear.missing,
+                characterItems?.find(item => item.itemHrid === '/items/guzzling_pouch')?.enhancementLevel]] : []),
             items,
             mooncakeGetHouseSignatureEntries(characterHouseRoomMap)
                 .filter(([hrid]) => /observatory|laboratory/.test(String(hrid))),
@@ -10738,6 +11182,7 @@
                 characterAchievementActionTypeBuffsMap = characterCommunityActionTypeBuffsMap = null;
                 characterGuildEnhancingBuffs = [];
                 characterGuildShrineSpeed = { level: 0, bonus: 0 };
+                mooncakeGearState = mooncakeNewGearState();
                 mooncakeCharacterActions = [];
                 mooncakeCharacterActionsRevision += 1;
                 mooncakeCharacterActionsSource = 'character-switch';
@@ -10746,10 +11191,17 @@
             }
         }
         if (owns('characterSkills') && payload.characterSkills != null) {
-            const enhancingLevel = skills => Number(mooncakeCollectionValues(skills).find(skill =>
-                (skill?.skillHrid || skill?.hrid) === '/skills/enhancing')?.level) || 0;
-            calculationTouched ||= enhancingLevel(characterSkills) !== enhancingLevel(payload.characterSkills);
-            characterSkills = mooncakeCollectionValues(payload.characterSkills);
+            const nextSkills = mooncakeCollectionValues(payload.characterSkills);
+            // A loadout may become usable when another skill levels up. Ignore
+            // experience-only ticks, which account for most action completions.
+            calculationTouched ||= !characterSkills ||
+                (nextSkills.length < characterSkills.length) || nextSkills.some((skill, index) => {
+                const hrid = skill?.skillHrid || skill?.hrid;
+                if (hrid !== '/skills/enhancing' && !mooncakeGearState.owned.size) return false;
+                const previous = characterSkills?.[index];
+                return hrid !== (previous?.skillHrid || previous?.hrid) || Number(previous?.level) !== Number(skill.level);
+            });
+            characterSkills = nextSkills;
             touched = true;
         }
         if (owns('characterItems') && payload.characterItems != null) {
@@ -10767,6 +11219,22 @@
             touched = true;
             inventoryTouched ||= !countsOnly;
         }
+        const gearUpdate = owns('characterLoadoutMap') || owns('characterTalismans') || owns('gearSelectionChanged');
+        if (owns('characterLoadoutMap')) {
+            mooncakeGearState.loadouts = Object.fromEntries(mooncakeCollectionEntries(payload.characterLoadoutMap)
+                .filter(([, entry]) => entry && mooncakeGearBelongsToCharacter(entry)));
+        }
+        if (owns('characterTalismans')) {
+            mooncakeGearState.stones = new Map(mooncakeCollectionValues(payload.characterTalismans)
+                .filter(t => t?.id && mooncakeGearBelongsToCharacter(t))
+                .map(t => [String(t.id), t]));
+        }
+        if (owns('characterLoadoutMap') ||
+            (inventoryTouched && mooncakeGearState.owned.size && payload.loadoutInventoryChanged !== false)) {
+            mooncakeIndexLoadoutItems();
+            calculationTouched ||= mooncakeGearState.owned.size > 0;
+        }
+        if (gearUpdate) touched = calculationTouched = true;
         if (owns('characterBuffs') && payload.characterBuffs != null) {
             characterBuffs = mooncakeCollectionValues(payload.characterBuffs);
             touched = true;
@@ -10822,10 +11290,10 @@
                 )
             });
         }
-        if (shrineChanged && options.refresh !== false) {
+        if ((shrineChanged || gearUpdate) && options.refresh !== false) {
             try {
                 const panel = ui.configPanel || document.getElementById('better-loot-tracker-config-panel');
-                if (panel) mooncakeRefreshGuildShrineControl(panel);
+                if (panel && shrineChanged) mooncakeRefreshGuildShrineControl(panel);
                 if (mooncakeIsEnhancementSettingsTabVisible(panel, 'equipment')) {
                     mooncakeRefreshEnhancementSettingsPanel({ refreshDebug: true });
                 }
@@ -10879,6 +11347,12 @@
             if (state.characterItemMap != null) payload.characterItems = state.characterItemMap;
             else if (state.characterItems != null) payload.characterItems = state.characterItems;
             if (state.characterBuffs != null) payload.characterBuffs = state.characterBuffs;
+            if (state.characterLoadoutDict != null || state.characterLoadoutMap != null) {
+                payload.characterLoadoutMap = state.characterLoadoutDict ?? state.characterLoadoutMap;
+            }
+            if (state.characterTalismanMap != null || state.characterTalismans != null) {
+                payload.characterTalismans = state.characterTalismanMap ?? state.characterTalismans;
+            }
             if (state.characterHouseRoomDict != null) payload.characterHouseRoomMap = state.characterHouseRoomDict;
             else if (state.characterHouseRoomMap != null) payload.characterHouseRoomMap = state.characterHouseRoomMap;
             if (state.actionTypeDrinkSlotsDict != null) payload.actionTypeDrinkSlotsMap = state.actionTypeDrinkSlotsDict;
@@ -11014,7 +11488,10 @@
             }
         }
         // New, depleted, ambiguous and re-levelled stacks can change layout.
-        return { characterInventoryItems: mooncakeMergeCharacterItems(entries, mooncakeCollectionValues(inventory)) };
+        return {
+            characterInventoryItems: mooncakeMergeCharacterItems(entries, mooncakeCollectionValues(inventory)),
+            loadoutInventoryChanged: entries.some(item => mooncakeGearState.owned.has(item.itemHrid))
+        };
     }
 
     function mooncakeGetCharacterActionKey(action) {
@@ -11049,6 +11526,14 @@
         return !!action && action.actionHrid === '/actions/enhancing/enhance';
     }
 
+    function mooncakeWarehouseMergeQueueAction(previous, update) {
+        const action = { ...previous, ...update };
+        // A partial snapshot may omit the hash while the game replaces the
+        // stack. Only carry it over from the same queue entry, never by HRID.
+        if (!action.primaryItemHash && previous?.primaryItemHash) action.primaryItemHash = previous.primaryItemHash;
+        return action;
+    }
+
     function mooncakeWarehousePruneStableQueueState(now = Date.now()) {
         let queueChanged = false;
         let tombstoneChanged = false;
@@ -11060,7 +11545,18 @@
         }
         for (const [key, entry] of mooncakeWarehouseStableEnhanceActions) {
             if (Number.isFinite(entry?.expiresAt) && entry.expiresAt <= now) {
-                mooncakeWarehouseStableEnhanceActions.delete(key);
+                // The timer ends the inventory handoff, not the action. A
+                // continuing attempt need not send a separate actions_updated.
+                const running = mooncakeCharacterActions.some(action =>
+                    mooncakeIsWarehouseEnhanceAction(action) && action.isDone !== true &&
+                    mooncakeGetCharacterActionKey(action) === key);
+                if (running) {
+                    entry.expiresAt = null;
+                    delete entry.action._mooncakeWarehouseLevelReconcileUntil;
+                    delete entry.action._mooncakeWarehouseResolvedResultLevel;
+                } else {
+                    mooncakeWarehouseStableEnhanceActions.delete(key);
+                }
                 queueChanged = true;
             }
         }
@@ -11141,7 +11637,7 @@
                 try { mooncakeScheduleCharacterStateSync(80); } catch (_) {}
                 continue;
             }
-            const nextAction = { ...(previous?.action || {}), ...action, isDone: false };
+            const nextAction = mooncakeWarehouseMergeQueueAction(previous?.action, action);
             delete nextAction._mooncakeWarehouseLevelReconcileUntil;
             delete nextAction._mooncakeWarehouseResolvedResultLevel;
             if (!previous || previous.expiresAt !== null ||
@@ -11184,7 +11680,7 @@
             if (!key) continue;
             const previous = mooncakeWarehouseStableEnhanceActions.get(key);
             const baseAction = previous?.action || mooncakeCharacterActions.find(action => mooncakeGetCharacterActionKey(action) === key);
-            const mergedAction = { ...(baseAction || {}), ...update };
+            const mergedAction = mooncakeWarehouseMergeQueueAction(baseAction, update);
             if (update.isDone === true) {
                 if (previous) changed = true;
                 mooncakeWarehouseStableEnhanceActions.delete(key);
@@ -11214,7 +11710,8 @@
         const key = mooncakeGetCharacterActionKey(action);
         if (!key || (mooncakeWarehouseQueueTombstones.get(key) || 0) > Date.now()) return;
         const previous = mooncakeWarehouseStableEnhanceActions.get(key);
-        const mergedAction = { ...(previous?.action || {}), ...action, isDone: false };
+        const mergedAction = mooncakeWarehouseMergeQueueAction(previous?.action, action);
+        mergedAction.isDone = false;
         if (!mooncakeIsWarehouseEnhanceAction(mergedAction)) return;
         const now = Date.now();
         const resultLevel = mooncakeGetCompletedEnhanceResultLevel(mergedAction, itemUpdates);
@@ -11262,6 +11759,7 @@
             action?.enhancingProtectionMinLevel
         ]));
         mooncakeCharacterActions = normalized;
+        mooncakeSyncActionGear(normalized);
         mooncakeCharacterActionsSource = source || 'unknown';
         try { mooncakeWarehouseSyncStableQueueActions(normalized, mooncakeCharacterActionsSource); } catch (_) {}
         if (previousSignature !== nextSignature) {
@@ -11570,10 +12068,10 @@
             (sum, simulation) => sum + (Number(simulation?.actions) || 0),
             0
         );
-        const expectedProtectCount = routeSimulations.reduce(
+        const expectedProtectCount = mooncakeProtectionConsumption(routeSimulations.reduce(
             (sum, simulation) => sum + (Number(simulation?.protectCount) || 0),
             0
-        );
+        ), bestStrategy.protectionItemHrid);
         const expectedMaterialCost = bestStrategy.perActionCost * expectedActions;
         const expectedProtectCost = bestStrategy.minProtectCost * expectedProtectCount;
         const expectedTotalCost = originalCost + expectedMaterialCost + expectedProtectCost;
@@ -12025,6 +12523,8 @@
         'action_type_consumable_slots_updated',
         'community_buffs_updated',
         'guild_buffs_updated',
+        'loadouts_updated',
+        'talismans_updated',
         'achievement_buffs_updated',
         'personal_buffs_updated',
         'actions_updated',
@@ -12142,7 +12642,9 @@
                 actionTypeDrinkSlotsMap: obj.actionTypeDrinkSlotsMap,
                 achievementActionTypeBuffsMap: obj.achievementActionTypeBuffsMap,
                 communityActionTypeBuffsMap: obj.communityActionTypeBuffsMap,
-                guildActionTypeBuffsMap: obj.guildActionTypeBuffsMap ?? {}
+                guildActionTypeBuffsMap: obj.guildActionTypeBuffsMap ?? {},
+                characterLoadoutMap: obj.characterLoadoutMap ?? {},
+                characterTalismans: obj.characterTalismans ?? []
             }, 'websocket-init', { persistUnchanged: true });
             mooncakeReplaceCharacterActions(obj.characterActions, 'websocket-init');
             mooncakeCaptureOwnListingAnchors(obj.myMarketListings);
@@ -12213,6 +12715,25 @@
                 actionTypeDrinkSlotsMap: obj.actionTypeDrinkSlotsMap
             }, 'websocket-update');
             mooncakeFinishCharacterDelta(true);
+            return true;
+        }
+        if (obj.type === 'loadouts_updated' || obj.type === 'talismans_updated') {
+            if (!mooncakeGearBelongsToCharacter(obj)) return true;
+            const payload = {};
+            if (obj.characterLoadoutMap != null) payload.characterLoadoutMap = obj.characterLoadoutMap;
+            if (obj.characterTalismans != null) payload.characterTalismans = obj.characterTalismans;
+            else if (obj.endCharacterTalismans || obj.deletedTalismanIds) {
+                const next = new Map(mooncakeGearState.stones);
+                for (const id of obj.deletedTalismanIds || []) next.delete(String(id));
+                for (const stone of mooncakeCollectionValues(obj.endCharacterTalismans)) {
+                    if (stone?.id && mooncakeGearBelongsToCharacter(stone)) {
+                        next.set(String(stone.id), stone);
+                    }
+                }
+                payload.characterTalismans = next;
+            }
+            if (Object.keys(payload).length) mooncakeApplyCharacterData(payload, 'websocket-update');
+            mooncakeFinishCharacterDelta(Object.keys(payload).length > 0);
             return true;
         }
         if (obj.type === 'guild_buffs_updated') {
@@ -12357,11 +12878,23 @@
                     mooncakeHandleCharacterWebSocketMessage(obj);
 
                     if (obj && obj.type === "init_client_data") {
+                        // Keep recipes, prices and equipment on one client version,
+                        // even if an old local snapshot won the initialization race.
+                        if (obj.itemDetailMap && obj.actionDetailMap) _cachedInitClientData = obj;
                         mooncakeGuildShrineMaxLevel = obj.guildShrineDetailMap?.['/guild_shrines/tempo']?.maxLevel ?? null;
                         try { mooncakeRefreshGuildShrineControl(); } catch (_) {}
                         const itemDetailMapChanged = !!obj.itemDetailMap && obj.itemDetailMap !== itemDetailMap;
-                        itemDetailMap = obj.itemDetailMap;
+                        if (obj.itemDetailMap) itemDetailMap = obj.itemDetailMap;
+                        mooncakeGearDefinitions = {
+                            skillDetailMap: obj.skillDetailMap,
+                            talismanModifierDetailMap: obj.talismanModifierDetailMap,
+                            enhancementLevelTotalBonusMultiplierTable: obj.enhancementLevelTotalBonusMultiplierTable
+                        };
+                        try { mooncakeRefreshVirtualGearControls(); } catch (_) {}
                         if (itemDetailMapChanged) {
+                            if (characterItems && Object.keys(mooncakeGearState.loadouts).length) {
+                                mooncakeApplyCharacterData({ gearSelectionChanged: true }, 'client-data', { persist: false });
+                            }
                             mooncakePlayerEnhanceParamsCacheKey = '';
                             mooncakePlayerEnhanceParamsCacheItemDetailMap = null;
                             mooncakePlayerEnhanceParamsCache = null;
@@ -12475,6 +13008,142 @@
         }, 350);
     }
 
+    // Game definitions override the launch values below. The fallbacks keep
+    // the calculator usable while an older cached initClientData is replaced.
+    const MOONCAKE_GLOVE_TYPES = {
+        '/items/enchanted_gloves': ['附魔手套', 0.1],
+        '/items/explorers_gloves': ['探索家手套', 0.15],
+        '/items/explorers_gloves_refined': ['探索家手套 ★', 0.162]
+    };
+    const MOONCAKE_BELT_TYPES = {
+        '/items/talisman_belt': ['符石腰带', 1, 0.1],
+        '/items/dragon_belt': ['巨龙腰带', 2, 0.15],
+        '/items/orions_belt': ['猎户腰带', 3, 0.2],
+        '/items/orions_belt_refined': ['猎户腰带 ★', 3, 0.216]
+    };
+    const MOONCAKE_SKILL_NAMES = {
+        enhancing: '强化', alchemy: '炼金', milking: '挤奶', foraging: '采摘', woodcutting: '伐木',
+        cheesesmithing: '奶酪锻造', crafting: '制作', tailoring: '缝纫', cooking: '烹饪', brewing: '冲泡'
+    };
+
+    function mooncakeGearMultiplier(level) {
+        const n = Math.min(20, Math.max(0, Math.trunc(Number(level) || 0)));
+        const table = (mooncakeGearDefinitions || getInitClientData())?.enhancementLevelTotalBonusMultiplierTable;
+        return Number(table?.[n] ?? ITEM_ENHANCE_LEVEL_TO_BUFF_BONUS_MAP[n] / 2);
+    }
+
+    function mooncakeGearStat(hrid, level, key, fallback = 0, scale = 1) {
+        if (Number(level) < 0) return 0;
+        const detail = itemDetailMap?.[hrid]?.equipmentDetail;
+        const base = Number(detail?.noncombatStats?.[key] ?? fallback);
+        const per = Number(detail?.noncombatEnhancementBonuses?.[key] ?? base * scale * 0.02);
+        return (base + per * mooncakeGearMultiplier(level)) * 100;
+    }
+
+    function mooncakeBeltStats(hrid, level) {
+        const detail = itemDetailMap?.[hrid]?.equipmentDetail;
+        const defaults = MOONCAKE_BELT_TYPES[hrid];
+        if (!defaults && detail?.type !== '/equipment_types/belt') return { slots: 0, power: 0 };
+        const slots = Math.min(3, Math.max(0, Number(detail?.combatStats?.talismanSlots ?? defaults?.[1]) || 0));
+        const base = Number(detail?.combatStats?.talismanPower ?? defaults?.[2]) || 0;
+        const step = Number(detail?.combatEnhancementBonuses?.talismanPower ?? base * 0.02);
+        return { slots, power: base + step * mooncakeGearMultiplier(level) };
+    }
+
+    function mooncakeStoneDefinitions() {
+        const definitions = (mooncakeGearDefinitions || getInitClientData())?.talismanModifierDetailMap;
+        if (definitions) return definitions;
+        const speed = [0.02, 0.03, 0.04, 0.05, 0.06, 0.08];
+        return Object.fromEntries(['EnhancingSpeed', 'SkillingSpeed', 'Conservation'].map(key => [
+            '/talisman_modifiers/' + key.replace(/([a-z])([A-Z])/g, '$1_$2').toLowerCase(),
+            { keys: [key], gradeValues: key === 'SkillingSpeed' ? speed.map(x => x / 2) : speed,
+                talismanTypeHrid: '/talisman_types/skilling', targetHrid: '/talisman_modifier_targets/noncombat_stat',
+                groupHrid: key === 'Conservation' ? '/talisman_modifier_groups/special' : '/talisman_modifier_groups/speed' }
+        ]));
+    }
+
+    function mooncakeUsableStoneModifier(detail) {
+        return detail?.talismanTypeHrid === '/talisman_types/skilling' &&
+            detail.targetHrid === '/talisman_modifier_targets/noncombat_stat' && Array.isArray(detail.gradeValues);
+    }
+
+    function mooncakeStoneName(hrid, detail) {
+        const code = hrid.split('/').pop();
+        const name = detail.name || code.replaceAll('_', ' ');
+        if (!isZH) return name;
+        const labels = { abundance: '丰饶', prosperity: '招财', invigoration: '振奋', conservation: '节用',
+            epiphany: '顿悟', essence_find: '专业精华发现', skilling_rare_find: '专业稀有发现',
+            skilling_challenge_success: '专业挑战成功率' };
+        const [type, suffix] = code.split('_');
+        const action = type === 'skilling' ? '专业' : MOONCAKE_SKILL_NAMES[type];
+        const stat = { speed: '速度', efficiency: '效率', experience: '经验' }[suffix];
+        return labels[code] || (action && stat ? action + stat : name);
+    }
+
+    function mooncakeGearOptions() {
+        const label = (hrid, fallback) => isZH && fallback ? fallback :
+            itemDetailMap?.[hrid]?.name || hrid.split('/').pop().replaceAll('_', ' ');
+        const gloves = Object.entries(MOONCAKE_GLOVE_TYPES).map(([hrid, [zh]]) => ({ hrid, name: label(hrid, zh) }));
+        const beltIds = new Set(Object.keys(MOONCAKE_BELT_TYPES));
+        for (const [hrid, item] of Object.entries(itemDetailMap || {})) {
+            if (item?.equipmentDetail?.type === '/equipment_types/belt') beltIds.add(hrid);
+        }
+        const belts = [...beltIds].map(hrid => ({ hrid, name: label(hrid, MOONCAKE_BELT_TYPES[hrid]?.[0]),
+            slots: mooncakeBeltStats(hrid, 0).slots })).filter(b => b.slots);
+        const priority = ['enhancing_speed', 'skilling_speed', 'conservation', 'enhancing_experience', 'skilling_experience', 'epiphany'];
+        const rank = hrid => {
+            const index = priority.indexOf(hrid.split('/').pop());
+            return index < 0 ? priority.length : index;
+        };
+        const modifiers = Object.entries(mooncakeStoneDefinitions()).filter(([, d]) => mooncakeUsableStoneModifier(d))
+            .sort(([a, x], [b, y]) => rank(a) - rank(b) || x.sortIndex - y.sortIndex)
+            .map(([hrid, d]) => ({ hrid, name: mooncakeStoneName(hrid, d), grades: Math.min(6, d.gradeValues.length),
+                unique: d.groupHrid === '/talisman_modifier_groups/special' }));
+        return { gloves, belts, modifiers };
+    }
+
+    function mooncakeTalismanStats(belt, talismans, actionType = MOONCAKE_ENHANCING_ACTION_TYPE_HRID) {
+        const { slots, power } = mooncakeBeltStats(belt?.itemHrid, belt?.enhancementLevel);
+        const action = actionType.split('/').pop();
+        const specific = action[0].toUpperCase() + action.slice(1) + 'Speed';
+        const stats = { beltPower: 0, talismanSpeed: 0, conservation: 0, warning: '' };
+        if (!slots) return stats;
+        const definitions = mooncakeStoneDefinitions();
+        let speed = 0, saving = 0;
+        for (let slot = 0; slot < slots; slot++) {
+            const mods = talismans?.[slot];
+            if (!Array.isArray(mods)) continue;
+            const seen = new Set();
+            for (const mod of mods.slice(0, 4)) {
+                if (!mod || seen.has(mod.hrid)) continue;
+                const def = definitions[mod.hrid];
+                const grade = Number(mod.grade);
+                const value = def?.gradeValues?.[grade - 1];
+                if (!mooncakeUsableStoneModifier(def) || !Array.isArray(def.keys) ||
+                    !Number.isInteger(grade) || grade < 1 || grade > 6 || !Number.isFinite(value)) {
+                    stats.warning = isZH ? '符石词条数据不全，未计入缺失项' : 'Missing talisman modifier data';
+                    continue;
+                }
+                seen.add(mod.hrid);
+                for (const key of def.keys) {
+                    if (key === specific || key === 'SkillingSpeed') speed += value;
+                    // Special modifiers do not stack across stones.
+                    if (key === 'Conservation' && (action === 'enhancing' || action === 'alchemy')) saving = Math.max(saving, value);
+                }
+            }
+        }
+        const pct = n => Number((n * 100).toFixed(8));
+        stats.beltPower = pct(power);
+        stats.talismanSpeed = pct(speed * (1 + power));
+        stats.conservation = pct(Math.min(1, saving * (1 + power)));
+        return stats;
+    }
+
+    function mooncakeVirtualGearStats(virtual) {
+        return mooncakeTalismanStats({ itemHrid: virtual.belt_hrid, enhancementLevel: virtual.belt_level }, virtual.talismans);
+    }
+
+
     function mooncakeGetEnhancingTeaParams() {
         const result = {
             tea_enhancing: false,
@@ -12505,41 +13174,20 @@
     }
 
     // 获取暴饮之囊的饮料浓度加成
-    function getDrinkConcentrationBonus() {
-        // 检查是否启用了虚拟配置
+    function getDrinkConcentrationBonus(actionHrid) {
+        const hrid = '/items/guzzling_pouch';
+        if (mooncakeEnhancementParamsOverride?.drink_concentration_bonus != null) {
+            return mooncakeEnhancementParamsOverride.drink_concentration_bonus;
+        }
         if (config.virtual.enabled) {
-            // 计算虚拟的饮品浓度加成
-            const calculateDrinkConcentrationBonus = (level) => {
-                if (level === -1) {
-                    return 0;
-                }
-                const getDrinkConcentrationBase = () => {
-                    const itemDetail = itemDetailMap?.['/items/guzzling_pouch'];
-                    return itemDetail?.equipmentDetail?.noncombatStats?.drinkConcentration || 0.05;
-                };
-                const baseBonus = getDrinkConcentrationBase();
-                const enhanceBonus = 1 + (ITEM_ENHANCE_LEVEL_TO_BUFF_BONUS_MAP[level] || 0) / 100;
-                return baseBonus * enhanceBonus * 100;
-            };
-            return calculateDrinkConcentrationBonus(config.virtual.drink_pouch_level);
+            return mooncakeGearStat(hrid, config.virtual.drink_pouch_level, 'drinkConcentration', 0.1);
         }
-
-        // 否则使用实际装备的加成
         mooncakeEnsureCharacterData();
-        if (!characterItems || !itemDetailMap) return 0;
-
-        for (const item of mooncakeRelevantCharacterItems(characterItems)) {
-            if (item.itemLocationHrid === "/item_locations/pouch" && item.itemHrid === "/items/guzzling_pouch") {
-                const itemDetail = itemDetailMap[item.itemHrid];
-
-                if (itemDetail?.equipmentDetail?.noncombatStats?.drinkConcentration) {
-                    const enhanceBonus = 1 + (ITEM_ENHANCE_LEVEL_TO_BUFF_BONUS_MAP[item.enhancementLevel || 0] || 0) / 100;
-                    const result = itemDetail?.equipmentDetail?.noncombatStats?.drinkConcentration * enhanceBonus * 100;
-                    return result;
-                }
-            }
-        }
-        return 0;
+        const skill = actionHrid?.split('/')[2];
+        const level = mooncakeGearState.pouches[skill] ??
+            characterItems?.find(item => item.itemLocationHrid === '/item_locations/pouch' &&
+                item.itemHrid === hrid)?.enhancementLevel ?? -1;
+        return mooncakeGearStat(hrid, level, 'drinkConcentration', 0.1);
     }
 
     function mooncakeBuildVirtualEnhanceParams(profileValues) {
@@ -12559,69 +13207,27 @@
             ? configuredCommunityLevel
             : (communityBuffEnabled ? mooncakeGetLiveEnhancingCommunityBuffLevel() : 0);
         const communityEnhancingSpeedBonus = mooncakeGetCommunityEnhancingSpeedBonusForLevel(communityEnhancingSpeedLevel);
-        const getEnhancerTopBaseSpeed = () => {
-            const itemDetail = itemDetailMap?.['/items/enhancers_top'];
-            return itemDetail?.equipmentDetail?.noncombatStats?.enhancingSpeed || 0.5;
-        };
-        const getEnhancerBottomBaseSpeed = () => {
-            const itemDetail = itemDetailMap?.['/items/enhancers_bottoms'];
-            return itemDetail?.equipmentDetail?.noncombatStats?.enhancingSpeed || 0.5;
-        };
-        const getNecklaceBaseSpeed = () => {
-            const philosopherNecklace = itemDetailMap?.['/items/philosophers_necklace'];
-            const speedNecklace = itemDetailMap?.['/items/necklace_of_speed'];
-            return (philosopherNecklace?.equipmentDetail?.noncombatStats?.skillingSpeed ||
-                speedNecklace?.equipmentDetail?.noncombatStats?.skillingSpeed) || 0.3;
-        };
-        const getGloveBaseBonus = () => {
-            for (const key in itemDetailMap) {
-                if (!key.includes('glove') && !key.includes('gloves') && !key.includes('gauntlets')) continue;
-                const itemDetail = itemDetailMap[key];
-                if (itemDetail?.equipmentDetail?.noncombatStats?.enhancingSpeed) {
-                    return itemDetail.equipmentDetail.noncombatStats.enhancingSpeed;
-                }
-            }
-            return 0.1;
-        };
-        const getChanceCapeBaseSpeed = type => {
-            if (type === 'none') return 0;
-            const itemDetail = itemDetailMap?.[type === 'refined' ? '/items/chance_cape_refined' : '/items/chance_cape'];
-            return itemDetail?.equipmentDetail?.noncombatStats?.enhancingSpeed || 0.05;
-        };
-        const getDrinkConcentrationBase = () => {
-            const itemDetail = itemDetailMap?.['/items/guzzling_pouch'];
-            return itemDetail?.equipmentDetail?.noncombatStats?.drinkConcentration || 0.05;
-        };
-        const calculateEnhancerBonus = (type, level) => {
-            const enhancerHrid = type === 'divine' ? '/items/holy_enhancer' : '/items/celestial_enhancer';
-            const itemDetail = itemDetailMap?.[enhancerHrid];
-            const baseFraction = itemDetail?.equipmentDetail?.noncombatStats?.enhancingSuccess || 0;
-            const instanceLevel = Math.min(Math.max(Number(level) || 0, 0), 20);
-            const multiplier = instanceLevel >= 1
-                ? 1 + (ITEM_ENHANCE_LEVEL_TO_BUFF_BONUS_MAP[instanceLevel] || 0) / 100
-                : 1;
-            return Number((baseFraction * multiplier * 100).toFixed(4));
-        };
-        const calculateStandardSpeed = (level, baseSpeed, multiplier = 1) => {
-            if (Number(level) === -1) return 0;
-            const enhanceBonus = 1 + (ITEM_ENHANCE_LEVEL_TO_BUFF_BONUS_MAP[Number(level) || 0] || 0) * multiplier / 100;
-            return baseSpeed * enhanceBonus * 100;
-        };
-        const calculateChanceCapeSpeed = (level, type) => type === 'none'
-            ? 0
-            : calculateStandardSpeed(level, getChanceCapeBaseSpeed(type), 5);
-
+        const stats = mooncakeVirtualGearStats(virtual);
+        const glove = Object.hasOwn(MOONCAKE_GLOVE_TYPES, virtual.glove_hrid) ? virtual.glove_hrid : '/items/enchanted_gloves';
+        const cape = virtual.chance_cape_type === 'refined' ? '/items/chance_cape_refined' : '/items/chance_cape';
+        const enhancer = virtual.enhancer_type === 'divine' ? '/items/holy_enhancer' : '/items/celestial_enhancer';
+        const necklace = itemDetailMap?.['/items/philosophers_necklace'] ? '/items/philosophers_necklace' : '/items/necklace_of_speed';
         return {
             ...ENHANCE_DEFAULT_PARAMS,
             enhancing_level: Number(virtual.enhancing_level) || 0,
             laboratory_level: Number(virtual.laboratory_level) || 0,
-            enhancer_bonus: calculateEnhancerBonus(virtual.enhancer_type, virtual.enhancer_level),
-            enhancers_top_speed: calculateStandardSpeed(virtual.enhancers_top_level, getEnhancerTopBaseSpeed()),
-            enhancers_bottom_speed: calculateStandardSpeed(virtual.enhancers_bottom_level, getEnhancerBottomBaseSpeed()),
-            necklace_speed: calculateStandardSpeed(virtual.necklace_level, getNecklaceBaseSpeed(), 5),
-            glove_bonus: calculateStandardSpeed(virtual.glove_level, getGloveBaseBonus()),
-            chance_cape_speed: calculateChanceCapeSpeed(virtual.chance_cape_level, virtual.chance_cape_type),
-            drink_concentration_bonus: calculateStandardSpeed(virtual.drink_pouch_level, getDrinkConcentrationBase()),
+            enhancer_bonus: Number(mooncakeGearStat(enhancer, virtual.enhancer_level, 'enhancingSuccess',
+                virtual.enhancer_type === 'divine' ? 0.036 : 0.042).toFixed(4)),
+            enhancers_top_speed: mooncakeGearStat('/items/enhancers_top', virtual.enhancers_top_level, 'enhancingSpeed', 0.1),
+            enhancers_bottom_speed: mooncakeGearStat('/items/enhancers_bottoms', virtual.enhancers_bottom_level, 'enhancingSpeed', 0.1),
+            necklace_speed: mooncakeGearStat(necklace, virtual.necklace_level, 'skillingSpeed', 0.04, 5),
+            glove_bonus: mooncakeGearStat(glove, virtual.glove_level, 'enhancingSpeed', MOONCAKE_GLOVE_TYPES[glove][1]),
+            chance_cape_speed: virtual.chance_cape_type === 'none' ? 0 :
+                mooncakeGearStat(cape, virtual.chance_cape_level, 'enhancingSpeed', virtual.chance_cape_type === 'refined' ? 0.058 : 0.05, 5),
+            drink_concentration_bonus: mooncakeGearStat('/items/guzzling_pouch', virtual.drink_pouch_level, 'drinkConcentration', 0.1),
+            belt_power: stats.beltPower,
+            talisman_speed: stats.talismanSpeed,
+            conservation: stats.conservation,
             community_enhancing_speed_level: communityEnhancingSpeedLevel,
             community_enhancing_speed_bonus: communityEnhancingSpeedBonus,
             guild_shrine_speed_level: shrine.level,
@@ -12669,268 +13275,86 @@
                 return params;
             };
 
-            // 检查是否启用了虚拟配置
-            if (config.virtual.enabled) {
-                // 从itemDetailMap获取装备的基础属性
-                const getEnhancerTopBaseSpeed = () => {
-                    const itemDetail = itemDetailMap?.['/items/enhancers_top'];
-                    return itemDetail?.equipmentDetail?.noncombatStats?.enhancingSpeed || 0.5;
-                };
+            // Active and comparison profiles use the same equipment model.
+            if (config.virtual.enabled) return cacheResult(mooncakeBuildVirtualEnhanceParams(config.virtual));
 
-                const getEnhancerBottomBaseSpeed = () => {
-                    const itemDetail = itemDetailMap?.['/items/enhancers_bottoms'];
-                    return itemDetail?.equipmentDetail?.noncombatStats?.enhancingSpeed || 0.5;
-                };
-
-                const getNecklaceBaseSpeed = () => {
-                    // 优先使用哲学家项链，其次使用速度项链
-                    const philosopherNecklace = itemDetailMap?.['/items/philosophers_necklace'];
-                    const speedNecklace = itemDetailMap?.['/items/necklace_of_speed'];
-                    return (philosopherNecklace?.equipmentDetail?.noncombatStats?.skillingSpeed ||
-                            speedNecklace?.equipmentDetail?.noncombatStats?.skillingSpeed) || 0.3;
-                };
-
-                const getGloveBaseBonus = () => {
-                    // 查找手套的基础属性
-                    for (const key in itemDetailMap) {
-                        if (key.includes('glove') || key.includes('gloves') || key.includes('gauntlets')) {
-                            const itemDetail = itemDetailMap[key];
-                            if (itemDetail?.equipmentDetail?.noncombatStats?.enhancingSpeed) {
-                                return itemDetail?.equipmentDetail?.noncombatStats?.enhancingSpeed;
-                            }
-                        }
-                    }
-                    return 0.1;
-                };
-
-                const getChanceCapeBaseSpeed = (type) => {
-                    if (type === 'none') {
-                        return 0;
-                    }
-                    const itemDetail = itemDetailMap?.[type === 'refined' ? '/items/chance_cape_refined' : '/items/chance_cape'];
-                    return itemDetail?.equipmentDetail?.noncombatStats?.enhancingSpeed || 0.05;
-                };
-
-                const getDrinkConcentrationBase = () => {
-                    const itemDetail = itemDetailMap?.['/items/guzzling_pouch'];
-                    return itemDetail?.equipmentDetail?.noncombatStats?.drinkConcentration || 0.05;
-                };
-
-                const calculateEnhancerBonus = (type, level) => {
-                const enhancerHrid = type === 'divine' ? '/items/holy_enhancer' : '/items/celestial_enhancer';
-                const itemDetail = itemDetailMap?.[enhancerHrid];
-                if (!itemDetail?.equipmentDetail?.noncombatStats?.enhancingSuccess) {
-                    return 0;
-                }
-
-                const baseFraction = itemDetail?.equipmentDetail?.noncombatStats?.enhancingSuccess || 0.0;
-                if (level >= 1) {
-                    const instanceLevel = Math.min(Math.max(level, 0), 20);
-                    const multiplier = 1 + (ITEM_ENHANCE_LEVEL_TO_BUFF_BONUS_MAP[instanceLevel] || 0) / 100.0;
-                    const finalFraction = baseFraction * multiplier;
-                    return Number((finalFraction * 100).toFixed(4));
-                } else {
-                    return Number((baseFraction * 100).toFixed(4));
-                }
-            };
-
-            // 根据装备等级计算相应的速度和加成
-            const calculateEnhancerTopSpeed = (level) => {
-                if (level === -1) {
-                    return 0;
-                }
-                const baseSpeed = getEnhancerTopBaseSpeed();
-                const enhanceBonus = 1 + (ITEM_ENHANCE_LEVEL_TO_BUFF_BONUS_MAP[level] || 0) / 100;
-                return baseSpeed * enhanceBonus * 100;
-            };
-
-            const calculateEnhancerBottomSpeed = (level) => {
-                if (level === -1) {
-                    return 0;
-                }
-                const baseSpeed = getEnhancerBottomBaseSpeed();
-                const enhanceBonus = 1 + (ITEM_ENHANCE_LEVEL_TO_BUFF_BONUS_MAP[level] || 0) / 100;
-                return baseSpeed * enhanceBonus * 100;
-            };
-
-            const calculateNecklaceSpeed = (level) => {
-                if (level === -1) {
-                    return 0;
-                }
-                const baseSpeed = getNecklaceBaseSpeed();
-                // 项链的强化加成计算方式不同，是乘以5
-                const enhanceBonus = 1 + (ITEM_ENHANCE_LEVEL_TO_BUFF_BONUS_MAP[level] || 0) * 5 / 100;
-                return baseSpeed * enhanceBonus * 100;
-            };
-
-            const calculateGloveBonus = (level) => {
-                if (level === -1) {
-                    return 0;
-                }
-                const baseBonus = getGloveBaseBonus();
-                const enhanceBonus = 1 + (ITEM_ENHANCE_LEVEL_TO_BUFF_BONUS_MAP[level] || 0) / 100;
-                return baseBonus * enhanceBonus * 100;
-            };
-
-            const calculateChanceCapeSpeed = (level, type) => {
-                if (type === 'none') {
-                    return 0;
-                }
-                const baseSpeed = getChanceCapeBaseSpeed(type);
-                // 披风的强化效果是其他普通装备的5倍
-                const capeEnhanceBonus = 1 + (ITEM_ENHANCE_LEVEL_TO_BUFF_BONUS_MAP[level] || 0) * 5 / 100;
-                return baseSpeed * capeEnhanceBonus * 100;
-            };
-
-            const calculateDrinkConcentrationBonus = (level) => {
-                if (level === -1) {
-                    return 0;
-                }
-                const baseBonus = getDrinkConcentrationBase();
-                const enhanceBonus = 1 + (ITEM_ENHANCE_LEVEL_TO_BUFF_BONUS_MAP[level] || 0) / 100;
-                return baseBonus * enhanceBonus * 100;
-            };
-
-            const enhancerBonus = calculateEnhancerBonus(config.virtual.enhancer_type, config.virtual.enhancer_level);
-            const enhancersTopSpeed = calculateEnhancerTopSpeed(config.virtual.enhancers_top_level);
-            const enhancersBottomSpeed = calculateEnhancerBottomSpeed(config.virtual.enhancers_bottom_level);
-            const necklaceSpeed = calculateNecklaceSpeed(config.virtual.necklace_level);
-            const gloveBonus = calculateGloveBonus(config.virtual.glove_level);
-            const chanceCapeSpeed = calculateChanceCapeSpeed(config.virtual.chance_cape_level, config.virtual.chance_cape_type);
-            const drinkConcentrationBonus = calculateDrinkConcentrationBonus(config.virtual.drink_pouch_level);
-
-            return cacheResult({
-                ...ENHANCE_DEFAULT_PARAMS,
-                enhancing_level: config.virtual.enhancing_level,
-                laboratory_level: config.virtual.laboratory_level,
-                enhancer_bonus: enhancerBonus,
-                enhancers_top_speed: enhancersTopSpeed,
-                enhancers_bottom_speed: enhancersBottomSpeed,
-                necklace_speed: necklaceSpeed,
-                glove_bonus: gloveBonus,
-                chance_cape_speed: chanceCapeSpeed,
-                drink_concentration_bonus: drinkConcentrationBonus,
+            const gear = mooncakeActionGear(MOONCAKE_ENHANCING_ACTION_TYPE_HRID);
+            const stats = mooncakeTalismanStats(gear.belt, gear.stones);
+            const teaParams = mooncakeGetEnhancingTeaParams();
+            const res = {
+                ...ENHANCE_NEUTRAL_PARAMS,
+                ...teaParams,
+                champion_achievement: mooncakeHasChampionAchievement(),
+                drink_concentration_bonus: 0,
+                belt_power: stats.beltPower,
+                talisman_speed: stats.talismanSpeed,
+                conservation: stats.conservation,
                 community_enhancing_speed_level: communityEnhancingSpeedLevel,
                 community_enhancing_speed_bonus: communityEnhancingSpeedBonus,
-                tea_enhancing: config.virtual.tea_type === 'basic',
-                tea_super_enhancing: config.virtual.tea_type === 'super',
-                tea_ultra_enhancing: config.virtual.tea_type === 'ultra',
-                champion_achievement: config.virtual.champion_achievement
-            });
-        }
+                enhancers_top_speed: 0,
+                enhancers_bottom_speed: 0,
+                necklace_speed: 0,
+                chance_cape_speed: 0
+            };
 
-        const teaParams = mooncakeGetEnhancingTeaParams();
-        const res = {
-            ...ENHANCE_NEUTRAL_PARAMS,
-            ...teaParams,
-            champion_achievement: mooncakeHasChampionAchievement(),
-            drink_concentration_bonus: getDrinkConcentrationBonus(),
-            community_enhancing_speed_level: communityEnhancingSpeedLevel,
-            community_enhancing_speed_bonus: communityEnhancingSpeedBonus,
-            enhancers_top_speed: 0,
-            enhancers_bottom_speed: 0,
-            necklace_speed: 0,
-            chance_cape_speed: 0
-        };
-
-        for (const skill of mooncakeCollectionValues(characterSkills)) {
-            const skillHrid = skill?.skillHrid || skill?.hrid || '';
-            if (skillHrid === '/skills/enhancing') {
+            for (const skill of mooncakeCollectionValues(characterSkills)) {
+                const skillHrid = skill?.skillHrid || skill?.hrid || '';
+                if (skillHrid === '/skills/enhancing') {
                     res.enhancing_level = Number(skill.level) || 0;
                     break;
-            }
-        }
-
-        let foundObservatory = false;
-        if (characterHouseRoomMap) {
-            for (const [key, room] of mooncakeCollectionEntries(characterHouseRoomMap)) {
-                if (!room) continue;
-                const hrid = room.houseRoomHrid || key || "";
-                if (hrid.includes("observatory")) {
-                    const observatoryLevel = room.level;
-                    if (observatoryLevel !== undefined && observatoryLevel !== null) {
-                        res.laboratory_level = Number(observatoryLevel) || 0;
-                        foundObservatory = true;
-                        break;
-                    }
                 }
             }
-            if (!foundObservatory) {
+
+            let foundObservatory = false;
+            if (characterHouseRoomMap) {
                 for (const [key, room] of mooncakeCollectionEntries(characterHouseRoomMap)) {
                     if (!room) continue;
                     const hrid = room.houseRoomHrid || key || "";
-                    if (hrid.includes("laboratory")) {
-                        const laboratoryLevel = room.level;
-                        if (laboratoryLevel !== undefined && laboratoryLevel !== null) {
-                            res.laboratory_level = Number(laboratoryLevel) || 0;
+                    if (hrid.includes("observatory")) {
+                        const observatoryLevel = room.level;
+                        if (observatoryLevel !== undefined && observatoryLevel !== null) {
+                            res.laboratory_level = Number(observatoryLevel) || 0;
+                            foundObservatory = true;
                             break;
                         }
                     }
                 }
-            }
-        }
-
-        let foundEnhancer = false;
-        if (characterItems) {
-            for (const it of mooncakeRelevantCharacterItems(characterItems)) {
-                if (!it.itemLocationHrid || it.itemLocationHrid === "/item_locations/inventory") continue;
-                const hrid = it.itemHrid;
-                const detail = itemDetailMap?.[hrid];
-                if (!detail) continue;
-                const noncombat = detail?.equipmentDetail?.noncombatStats;
-                if (noncombat && noncombat.enhancingSuccess && !foundEnhancer) {
-                    const instanceLevel = Math.min(Math.max(Number(it.enhancementLevel ?? 0), 0), 20);
-                    const baseFraction = noncombat.enhancingSuccess || 0.0;
-                    if (instanceLevel >= 1) {
-                        const multiplier = 1 + (ITEM_ENHANCE_LEVEL_TO_BUFF_BONUS_MAP[instanceLevel] || 0) / 100.0;
-                        const finalFraction = baseFraction * multiplier;
-                        res.enhancer_bonus = Number((finalFraction * 100).toFixed(4));
-                    } else {
-                        res.enhancer_bonus = Number((baseFraction * 100).toFixed(4));
-                    }
-                    foundEnhancer = true;
-                }
-                if (hrid === '/items/enchanted_gloves') {
-                    const enhancingSpeed = detail?.equipmentDetail?.noncombatStats?.enhancingSpeed;
-                    if (enhancingSpeed) {
-                        const enhanceBonus = 1 + (ITEM_ENHANCE_LEVEL_TO_BUFF_BONUS_MAP[it.enhancementLevel || 0] || 0) / 100;
-                        res.glove_bonus = enhancingSpeed * enhanceBonus * 100;
-                    }
-                }
-                if (hrid === "/items/enhancers_top") {
-                    const enhancingSpeed = detail?.equipmentDetail?.noncombatStats?.enhancingSpeed;
-                    if (enhancingSpeed) {
-                        const enhanceBonus = 1 + (ITEM_ENHANCE_LEVEL_TO_BUFF_BONUS_MAP[it.enhancementLevel || 0] || 0) / 100;
-                        res.enhancers_top_speed = enhancingSpeed * enhanceBonus * 100;
-                    }
-                }
-                if (hrid === "/items/enhancers_bottoms") {
-                    const enhancingSpeed = detail?.equipmentDetail?.noncombatStats?.enhancingSpeed;
-                    if (enhancingSpeed) {
-                        const enhanceBonus = 1 + (ITEM_ENHANCE_LEVEL_TO_BUFF_BONUS_MAP[it.enhancementLevel || 0] || 0) / 100;
-                        res.enhancers_bottom_speed = enhancingSpeed * enhanceBonus * 100;
-                    }
-                }
-                if (hrid === "/items/necklace_of_speed" || hrid === "/items/philosophers_necklace") {
-                    const skillingSpeed = detail?.equipmentDetail?.noncombatStats?.skillingSpeed;
-                    if (skillingSpeed) {
-                        const enhanceBonus = 1 + (ITEM_ENHANCE_LEVEL_TO_BUFF_BONUS_MAP[it.enhancementLevel || 0] || 0) * 5 / 100;
-                        res.necklace_speed = skillingSpeed * enhanceBonus * 100;
-                    }
-                }
-                // 处理机缘披风
-                if (hrid === "/items/chance_cape" || hrid === "/items/chance_cape_refined") {
-                    const enhancingSpeed = detail?.equipmentDetail?.noncombatStats?.enhancingSpeed;
-                    if (enhancingSpeed) {
-                        // 披风的强化效果是其他普通装备的5倍
-                        const capeEnhanceBonus = 1 + (ITEM_ENHANCE_LEVEL_TO_BUFF_BONUS_MAP[it.enhancementLevel || 0] || 0) * 5 / 100;
-                        res.chance_cape_speed = enhancingSpeed * capeEnhanceBonus * 100;
+                if (!foundObservatory) {
+                    for (const [key, room] of mooncakeCollectionEntries(characterHouseRoomMap)) {
+                        if (!room) continue;
+                        const hrid = room.houseRoomHrid || key || "";
+                        if (hrid.includes("laboratory")) {
+                            const laboratoryLevel = room.level;
+                            if (laboratoryLevel !== undefined && laboratoryLevel !== null) {
+                                res.laboratory_level = Number(laboratoryLevel) || 0;
+                                break;
+                            }
+                        }
                     }
                 }
             }
-        }
 
-        return cacheResult(res);
+            for (const item of gear.items) {
+                const hrid = item.itemHrid, level = item.enhancementLevel;
+                const stat = (key, fallback = 0, scale = 1) => mooncakeGearStat(hrid, level, key, fallback, scale);
+                if (itemDetailMap?.[hrid]?.equipmentDetail?.noncombatStats?.enhancingSuccess) {
+                    res.enhancer_bonus = Number(stat('enhancingSuccess').toFixed(4));
+                }
+                if (Object.hasOwn(MOONCAKE_GLOVE_TYPES, hrid)) {
+                    res.glove_bonus = stat('enhancingSpeed', MOONCAKE_GLOVE_TYPES[hrid][1]);
+                } else if (hrid === '/items/enhancers_top') {
+                    res.enhancers_top_speed = stat('enhancingSpeed', 0.1);
+                } else if (hrid === '/items/enhancers_bottoms') {
+                    res.enhancers_bottom_speed = stat('enhancingSpeed', 0.1);
+                } else if (hrid === '/items/necklace_of_speed' || hrid === '/items/philosophers_necklace') {
+                    res.necklace_speed = stat('skillingSpeed', 0.04, 5);
+                } else if (hrid === '/items/chance_cape' || hrid === '/items/chance_cape_refined') {
+                    res.chance_cape_speed = stat('enhancingSpeed', hrid.endsWith('_refined') ? 0.058 : 0.05, 5);
+                } else if (hrid === '/items/guzzling_pouch') {
+                    res.drink_concentration_bonus = stat('drinkConcentration', 0.1);
+                }
+            }
+            return cacheResult(res);
         } catch (err) {
             console.error('[Better Loot Tracker] 获取玩家强化参数时出错:', err);
             return {
@@ -12947,6 +13371,7 @@
     function mooncakeGetCharacterDataStatus() {
         mooncakeEnsureCharacterData();
         const params = getPlayerEnhanceParams();
+        const gear = mooncakeActionGear(MOONCAKE_ENHANCING_ACTION_TYPE_HRID);
         return {
             ready: mooncakeHasUsableCharacterData(),
             source: mooncakeCharacterDataSource,
@@ -12961,7 +13386,11 @@
             championAchievementState: config.virtual.enabled
                 ? (config.virtual.champion_achievement ? 'virtual-enabled' : 'virtual-disabled')
                 : mooncakeGetAchievementTierState('/achievement_tiers/champion'),
-            equippedItems: mooncakeRelevantCharacterItems(characterItems).map(item => ({
+            loadoutName: gear.loadout?.name || '',
+            loadoutId: gear.loadout?.id ?? null,
+            missingTalismanData: gear.incomplete || !!mooncakeTalismanStats(gear.belt, gear.stones).warning,
+            missingEquipment: gear.missing,
+            equippedItems: gear.items.map(item => ({
                 location: item.itemLocationHrid,
                 itemHrid: item.itemHrid,
                 enhancementLevel: Number(item.enhancementLevel) || 0
@@ -12987,6 +13416,51 @@
         return isZH ? '未使用' : 'None';
     }
 
+    function mooncakeGearReport(status) {
+        const escape = mooncakeEscapeHtml;
+        const warnings = new Set();
+        const all = mooncakeGearState.loadouts;
+        const form = mooncakeReadLoadoutForm(document.querySelector('[class*="SkillActionDetail_skillActionDetail"]'));
+        const describe = (gear, type) => {
+            const stats = mooncakeTalismanStats(gear.belt, gear.stones, type);
+            const name = gear.loadout?.name || (isZH ? '当前装备' : 'Equipped');
+            if (gear.incomplete || stats.warning) {
+                warnings.add(name + (isZH ? ' 缺少符石数据，请在游戏中更新配装' : ' · Missing talisman data. Update this loadout in game.'));
+            }
+            if (gear.missing.length) {
+                warnings.add(name + (isZH ? ' 未计入不可用装备 · ' : ' · Unavailable gear · ') + gear.missing.map(getItemName).join('、'));
+            }
+            if (gear.requested && Number(gear.requested) > 0 && !gear.loadout) {
+                warnings.add(isZH ? '所选配装未找到，暂用当前装备' : 'Loadout unavailable. Using equipped items.');
+            }
+            return { name, stats };
+        };
+        const rows = [];
+        for (const [skill, label] of Object.entries(MOONCAKE_SKILL_NAMES)) {
+            const type = '/action_types/' + skill;
+            const gear = mooncakeActionGear(type, form?.type === type && skill !== 'enhancing' ? form.id : undefined);
+            if (skill !== 'enhancing' && !gear.loadout && !gear.belt) continue;
+            const { name, stats } = describe(gear, type);
+            const saving = stats.conservation ? ' · ' + (isZH ? '节用 ' : 'Conservation ') + stats.conservation + '%' : '';
+            const belt = gear.belt ? getItemName(gear.belt.itemHrid) + ' +' + gear.belt.enhancementLevel : '—';
+            rows.push(`<div style="display:flex;gap:8px;flex-wrap:wrap;padding:3px 0;border-bottom:1px solid #ffffff12">
+                <b style="min-width:58px">${isZH ? label : skill}</b><span style="flex:1;overflow-wrap:anywhere">${escape(name)} · ${escape(belt)}</span>
+                <span style="color:#9adfc9">+${stats.talismanSpeed}%${saving}</span></div>`);
+        }
+        for (const [key, entry] of Object.entries(all)) {
+            if (!entry?.wearableMap || !(entry.wearableMap['/item_locations/belt'] || entry.wearableMap.belt)) continue;
+            const type = entry.actionTypeHrid || MOONCAKE_ENHANCING_ACTION_TYPE_HRID;
+            if (!Object.hasOwn(MOONCAKE_SKILL_NAMES, type.split('/').pop())) continue;
+            describe(mooncakeActionGear(type, key), type);
+        }
+        const active = status.virtualEnabled ? mooncakeVirtualGearStats(config.virtual) : null;
+        if (active?.warning) warnings.add(active.warning);
+        const alerts = [...warnings].map(text => `<div role="status" style="color:#ffca71;overflow-wrap:anywhere;margin:3px 0">⚠ ${escape(text)}</div>`).join('');
+        const summary = isZH ? '游戏配装 · 各行动符石加成' : 'Live loadouts · Talisman bonuses by action';
+        return alerts + `<details data-mooncake-loadout-summary style="margin:6px 0;color:#b8c7e6">
+            <summary style="cursor:pointer">${summary}</summary>${rows.join('')}</details>`;
+    }
+
     function mooncakeBuildEnhancementCalculationDebugPanel() {
         const status = mooncakeGetCharacterDataStatus();
         const params = status.enhancingParams || ENHANCE_NEUTRAL_PARAMS;
@@ -13009,6 +13483,9 @@
             [isZH ? '实验室/天文台' : 'Laboratory / Observatory', mooncakeFormatEnhanceDiagnosticValue(params.laboratory_level)],
             [isZH ? '强化器成功率' : 'Enhancer success', mooncakeFormatEnhanceDiagnosticValue(params.enhancer_bonus, '%')],
             [isZH ? '手套速度' : 'Glove speed', mooncakeFormatEnhanceDiagnosticValue(params.glove_bonus, '%')],
+            [isZH ? '腰带符石威力' : 'Talisman power', mooncakeFormatEnhanceDiagnosticValue(params.belt_power || 0, '%')],
+            [isZH ? '符石合计加速' : 'Talisman speed', mooncakeFormatEnhanceDiagnosticValue(params.talisman_speed || 0, '%')],
+            [isZH ? '节用（普通保护）' : 'Conservation', mooncakeFormatEnhanceDiagnosticValue(params.conservation || 0, '%')],
             [isZH ? '上衣速度' : 'Top speed', mooncakeFormatEnhanceDiagnosticValue(params.enhancers_top_speed, '%')],
             [isZH ? '下装速度' : 'Bottoms speed', mooncakeFormatEnhanceDiagnosticValue(params.enhancers_bottom_speed, '%')],
             [isZH ? '项链速度' : 'Necklace speed', mooncakeFormatEnhanceDiagnosticValue(params.necklace_speed, '%')],
@@ -13030,7 +13507,10 @@
             [isZH ? '强化师上衣' : 'Enhancer top', `+${mooncakeFormatEnhanceDiagnosticValue(configValues.enhancers_top_level)}`],
             [isZH ? '强化师下装' : 'Enhancer bottoms', `+${mooncakeFormatEnhanceDiagnosticValue(configValues.enhancers_bottom_level)}`],
             [isZH ? '项链' : 'Necklace', `+${mooncakeFormatEnhanceDiagnosticValue(configValues.necklace_level)}`],
-            [isZH ? '手套' : 'Gloves', `+${mooncakeFormatEnhanceDiagnosticValue(configValues.glove_level)}`],
+            [isZH ? '手套' : 'Gloves', Number(configValues.glove_level) < 0 ? '-' :
+                `${getItemName(configValues.glove_hrid || '/items/enchanted_gloves')} +${mooncakeFormatEnhanceDiagnosticValue(configValues.glove_level)}`],
+            [isZH ? '腰带' : 'Belt', configValues.belt_hrid ?
+                `${getItemName(configValues.belt_hrid)} +${mooncakeFormatEnhanceDiagnosticValue(configValues.belt_level)}` : '-'],
             [isZH ? '披风' : 'Cape', `${configValues.chance_cape_type || '-'} +${mooncakeFormatEnhanceDiagnosticValue(configValues.chance_cape_level)}`],
             [isZH ? '饮品袋' : 'Drink pouch', `+${mooncakeFormatEnhanceDiagnosticValue(configValues.drink_pouch_level)}`],
             [isZH ? '强化buff' : 'Enhancement buff', mooncakeGetVirtualEnhancingCommunityBuffLevel() === 'system'
@@ -13053,7 +13533,7 @@
         const summaryState = virtualEnabled
             ? (isZH ? '装装糕手 · 虚拟' : 'Virtual configuration')
             : (status.ready
-                ? (isZH ? `实时 · ${status.source || 'unknown'}` : `Live · ${status.source || 'unknown'}`)
+                ? (isZH ? `实时 · ${status.loadoutName || '当前装备'}` : `Live · ${status.loadoutName || 'Equipped'}`)
                 : (isZH ? '读取不完整' : 'Incomplete data'));
         const statusNoteHtml = virtualEnabled || !status.ready
             ? `<div style="margin-bottom:7px;color:${virtualEnabled ? '#fbbf24' : '#f59e9e'};font-size:10px;line-height:1.4;">${mooncakeEscapeHtml(sourceText)}</div>`
@@ -13070,6 +13550,7 @@
                 </summary>
                 <div style="padding-top:7px;border-top:1px solid rgba(255,255,255,.065);">
                     ${statusNoteHtml}
+                    ${mooncakeGearReport(status)}
                     <div style="color:rgba(173,195,247,.78);font-size:10px;font-weight:750;margin-bottom:3px;">${isZH ? '计算参数' : 'Calculation inputs'}</div>
                     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(165px,1fr));column-gap:12px;row-gap:0;min-width:0;">
                         ${inputHtml}
@@ -13104,7 +13585,6 @@
     const mooncakeExactEnhancelateCache = new Map();
     const MOONCAKE_ENHANCE_SIMULATION_PROFILE_CACHE_LIMIT = 256;
     const mooncakeEnhanceSimulationProfileCache = new Map();
-    const MOONCAKE_TRADITIONAL_RISK_CACHE_LIMIT = 192;
     const mooncakeTraditionalEnhancementRiskCache = new Map();
     const mooncakeTraditionalEnhancementRiskCostCache = new Map();
     let mooncakeTotalSkillLevelCacheSource;
@@ -13138,15 +13618,6 @@
             key,
             value,
             MOONCAKE_EXACT_ENHANCELATE_CACHE_LIMIT
-        );
-    }
-
-    function mooncakeCacheTraditionalEnhancementRisk(key, value) {
-        return mooncakeSetBoundedMapEntry(
-            mooncakeTraditionalEnhancementRiskCache,
-            key,
-            value,
-            MOONCAKE_TRADITIONAL_RISK_CACHE_LIMIT
         );
     }
 
@@ -13525,9 +13996,9 @@
         return Promise.all([...waiting]).then(results => results.every(Boolean));
     }
 
-    function Enhancelate(itemHrid, stopAt, protectAt, overrideParams = null, startLevel = 0, exact = false) {
-        const itemLevel = getBaseItemLevel(itemHrid);
-        const player = getPlayerEnhanceParams();
+    function Enhancelate(itemHrid, stopAt, protectAt, overrideParams = null, startLevel = 0, exact = false, context = null) {
+        const itemLevel = context?.itemLevel ?? getBaseItemLevel(itemHrid);
+        const player = context?.playerParams ?? getPlayerEnhanceParams();
         const playerParams = overrideParams ? { ...player, ...overrideParams } : player;
         const start = Math.max(0, Math.min(stopAt - 1, Math.floor(Number(startLevel) || 0)));
         const baseKey = buildEnhancelateCacheKey(stopAt, protectAt, itemLevel, playerParams);
@@ -13563,206 +14034,6 @@
             const fallback = Enhancelate(itemHrid, target, protectAt, overrideParams);
             return fallback ? { ...fallback, baseItemCount: 1, overshootProbability: 0, exactTarget: false } : null;
         }
-    }
-
-    function mooncakeTraditionalRiskClamp(value, lower = 0, upper = 1) {
-        return Math.max(lower, Math.min(upper, Number(value) || 0));
-    }
-
-    function mooncakeTraditionalRiskMatrixVector(matrix, vector) {
-        return matrix.map(row => row.reduce((sum, value, index) => sum + value * vector[index], 0));
-    }
-
-    function mooncakeTraditionalRiskRowMatrix(vector, matrix) {
-        const result = Array(matrix.length).fill(0);
-        for (let row = 0; row < matrix.length; row++) {
-            const value = vector[row];
-            if (!value) continue;
-            for (let column = 0; column < matrix.length; column++) result[column] += value * matrix[row][column];
-        }
-        return result;
-    }
-
-    function mooncakeTraditionalRiskMatrixMultiply(left, right) {
-        const size = left.length;
-        const result = Array.from({ length: size }, () => Array(size).fill(0));
-        for (let row = 0; row < size; row++) {
-            for (let middle = 0; middle < size; middle++) {
-                const value = left[row][middle];
-                if (!value) continue;
-                for (let column = 0; column < size; column++) result[row][column] += value * right[middle][column];
-            }
-        }
-        return result;
-    }
-
-    function mooncakeTraditionalRiskInvert(matrix) {
-        const size = matrix.length;
-        const augmented = matrix.map((row, index) => [
-            ...row,
-            ...Array.from({ length: size }, (_, column) => index === column ? 1 : 0)
-        ]);
-        for (let column = 0; column < size; column++) {
-            let pivot = column;
-            for (let row = column + 1; row < size; row++) {
-                if (Math.abs(augmented[row][column]) > Math.abs(augmented[pivot][column])) pivot = row;
-            }
-            if (!Number.isFinite(augmented[pivot][column]) || Math.abs(augmented[pivot][column]) < 1e-14) return null;
-            [augmented[column], augmented[pivot]] = [augmented[pivot], augmented[column]];
-            const divisor = augmented[column][column];
-            for (let index = 0; index < size * 2; index++) augmented[column][index] /= divisor;
-            for (let row = 0; row < size; row++) {
-                if (row === column) continue;
-                const factor = augmented[row][column];
-                if (!factor) continue;
-                for (let index = 0; index < size * 2; index++) augmented[row][index] -= factor * augmented[column][index];
-            }
-        }
-        return augmented.map(row => row.slice(size));
-    }
-
-    function mooncakeTraditionalRiskBuildSystem(transition) {
-        return transition.map((row, rowIndex) => row.map((value, columnIndex) =>
-            (rowIndex === columnIndex ? 1 : 0) - value
-        ));
-    }
-
-    function mooncakeTraditionalRiskActionCdf(transition, actionCount) {
-        const steps = Math.floor(Number(actionCount) || 0);
-        if (steps <= 0) return 0;
-        const size = transition.length;
-        let row = Array(size).fill(0);
-        row[0] = 1;
-        let power = transition.map(source => source.slice());
-        let remaining = steps;
-        while (remaining > 0) {
-            if (remaining % 2 === 1) row = mooncakeTraditionalRiskRowMatrix(row, power);
-            remaining = Math.floor(remaining / 2);
-            if (remaining > 0) power = mooncakeTraditionalRiskMatrixMultiply(power, power);
-        }
-        const survival = row.reduce((sum, value) => sum + value, 0);
-        return mooncakeTraditionalRiskClamp(1 - survival);
-    }
-
-    function mooncakeTraditionalRiskFindActionQuantile(transition, probability) {
-        const target = Number(probability);
-        if (!(target > 0 && target < 1)) return null;
-        let high = 1;
-        while (mooncakeTraditionalRiskActionCdf(transition, high) + 1e-12 < target) {
-            if (high > Number.MAX_SAFE_INTEGER / 2) return null;
-            high *= 2;
-        }
-        let low = 0;
-        while (low + 1 < high) {
-            const middle = low + Math.floor((high - low) / 2);
-            if (mooncakeTraditionalRiskActionCdf(transition, middle) + 1e-12 >= target) high = middle;
-            else low = middle;
-        }
-        return high;
-    }
-
-    function mooncakeBuildTraditionalEnhancementRiskModel(itemHrid, targetLevel, protectAt, playerParams) {
-        const itemLevel = Number(getBaseItemLevel(itemHrid));
-        if (!(itemLevel > 0)) return null;
-        const drinkMultiplier = Number(playerParams.drink_concentration_bonus)
-            ? 1 + Number(playerParams.drink_concentration_bonus) / 100
-            : 1;
-        const effectiveLevel = (Number(playerParams.enhancing_level) || 0) +
-            (playerParams.tea_enhancing ? 3 * drinkMultiplier : 0) +
-            (playerParams.tea_super_enhancing ? 6 * drinkMultiplier : 0) +
-            (playerParams.tea_ultra_enhancing ? 8 * drinkMultiplier : 0);
-        const skillBonus = playerParams.champion_achievement ? 0.2 : 0;
-        const laboratoryLevel = Number(playerParams.laboratory_level) || 0;
-        const enhancerBonus = Number(playerParams.enhancer_bonus) || 0;
-        const totalBonus = effectiveLevel >= itemLevel
-            ? 1 + (0.05 * (effectiveLevel + laboratoryLevel - itemLevel) + enhancerBonus + skillBonus) / 100
-            : 1 - 0.5 * (1 - effectiveLevel / itemLevel) + (0.05 * laboratoryLevel + enhancerBonus + skillBonus) / 100;
-        const blessedEffect = playerParams.tea_blessed ? 0.01 * drinkMultiplier : 0;
-        const size = targetLevel;
-        const transition = Array.from({ length: size }, () => Array(size).fill(0));
-        const protectionTransition = Array.from({ length: size }, () => Array(size).fill(0));
-        const terminal = Array(size).fill(0);
-
-        const addTransition = (source, destination, probability, usesProtection = false) => {
-            if (!(probability > 0)) return;
-            if (destination >= size) {
-                terminal[source] += probability;
-            } else {
-                transition[source][destination] += probability;
-                if (usesProtection) protectionTransition[source][destination] += probability;
-            }
-        };
-
-        for (let level = 0; level < size; level++) {
-            const successChance = Number(SUCCESS_RATE[level]) / 100 * totalBonus;
-            if (!Number.isFinite(successChance) || successChance < 0 || successChance > 1 + 1e-10) return null;
-            if (blessedEffect) {
-                addTransition(level, Math.min(level + 2, 20), successChance * blessedEffect);
-                addTransition(level, level + 1, successChance * (1 - blessedEffect));
-            } else {
-                addTransition(level, level + 1, successChance);
-            }
-            const failureDestination = level >= protectAt ? level - 1 : 0;
-            addTransition(level, failureDestination, 1 - successChance, level >= protectAt);
-            const rowTotal = terminal[level] + transition[level].reduce((sum, value) => sum + value, 0);
-            if (Math.abs(rowTotal - 1) > 1e-8) return null;
-        }
-        return { transition, protectionTransition, terminal };
-    }
-
-    function mooncakeBuildTraditionalEnhancementRiskEntry(itemHrid, targetLevel, protectAt, overrideParams = null) {
-        const target = Number(targetLevel);
-        const protectionLevel = Number(protectAt);
-        if (!itemHrid || String(itemHrid).endsWith('_refined') || !Number.isInteger(target) || target < 1 || target > 12 ||
-            !Number.isInteger(protectionLevel) || protectionLevel < 1 || protectionLevel > target) {
-            return null;
-        }
-        const playerParams = { ...getPlayerEnhanceParams(), ...(overrideParams || {}) };
-        const itemLevel = Number(getBaseItemLevel(itemHrid));
-        if (!(itemLevel > 0)) return null;
-        const key = `traditional-risk:v1:${itemHrid}:${buildEnhancelateCacheKey(target, protectionLevel, itemLevel, playerParams)}`;
-        const cached = mooncakeTraditionalEnhancementRiskCache.get(key);
-        if (cached) {
-            mooncakeTraditionalEnhancementRiskCache.delete(key);
-            mooncakeTraditionalEnhancementRiskCache.set(key, cached);
-            return cached;
-        }
-
-        const model = mooncakeBuildTraditionalEnhancementRiskModel(itemHrid, target, protectionLevel, playerParams);
-        if (!model) return null;
-        const fundamental = mooncakeTraditionalRiskInvert(mooncakeTraditionalRiskBuildSystem(model.transition));
-        if (!fundamental) return null;
-        const size = model.transition.length;
-        const ones = Array(size).fill(1);
-        const modelActionMean = mooncakeTraditionalRiskMatrixVector(fundamental, ones);
-        const protectionReward = model.protectionTransition.map(row => row.reduce((sum, value) => sum + value, 0));
-        const modelProtectionMean = mooncakeTraditionalRiskMatrixVector(fundamental, protectionReward);
-        const standard = Enhancelate(itemHrid, target, protectionLevel, overrideParams);
-        const standardActions = Number(standard?.actions);
-        const standardProtections = Math.max(0, Number(standard?.protectCount) || 0);
-        const meanTolerance = 1e-6 * Math.max(1, modelActionMean[0], modelProtectionMean[0]);
-        if (!(standardActions > 0) || Math.abs(standardActions - modelActionMean[0]) > meanTolerance ||
-            Math.abs(standardProtections - modelProtectionMean[0]) > meanTolerance) {
-            return null;
-        }
-
-        // The UI only needs expected values. Keep P95 actions solely as a
-        // guardrail for the bounded joint-cost tail calculation below.
-        const actionP95 = mooncakeTraditionalRiskFindActionQuantile(model.transition, 0.95);
-        const risk = {
-            itemHrid,
-            targetLevel: target,
-            protectAt: protectionLevel,
-            completion: 'atLeastTarget',
-            actions: {
-                mean: modelActionMean[0],
-                p95: actionP95
-            },
-            protections: {
-                mean: modelProtectionMean[0]
-            }
-        };
-        return mooncakeCacheTraditionalEnhancementRisk(key, { key, model, risk });
     }
 
     const MOONCAKE_ROUTE_SELECTION_EPSILON = 1e-8;
@@ -13802,38 +14073,16 @@
         return 0;
     }
 
-    function mooncakePickLowestCostTraditionalRoute(candidates) {
-        return candidates.reduce((best, candidate) => {
-            const candidateCost = Number(candidate.totalCost);
-            const bestCost = Number(best?.totalCost);
-            if (!best || candidateCost < bestCost - MOONCAKE_ROUTE_SELECTION_EPSILON) return candidate;
-            if (Math.abs(candidateCost - bestCost) > MOONCAKE_ROUTE_SELECTION_EPSILON) return best;
-            const candidateTime = Number(candidate.totalTimeHours);
-            const bestTime = Number(best.totalTimeHours);
-            return Number.isFinite(candidateTime) &&
-                (!Number.isFinite(bestTime) || candidateTime < bestTime - MOONCAKE_ROUTE_SELECTION_EPSILON)
-                ? candidate
-                : best;
-        }, null);
-    }
-
-    function mooncakePickHighestHourlyTraditionalRoute(candidates) {
-        return candidates.reduce((best, candidate) => {
-            const candidateHourly = Number(candidate.hourlyWage);
-            const bestHourly = Number(best?.hourlyWage);
-            if (!best || candidateHourly > bestHourly + MOONCAKE_ROUTE_SELECTION_EPSILON) return candidate;
-            if (Math.abs(candidateHourly - bestHourly) > MOONCAKE_ROUTE_SELECTION_EPSILON) return best;
-            const candidateCost = Number(candidate.totalCost);
-            const bestCost = Number(best.totalCost);
-            if (candidateCost < bestCost - MOONCAKE_ROUTE_SELECTION_EPSILON) return candidate;
-            if (Math.abs(candidateCost - bestCost) > MOONCAKE_ROUTE_SELECTION_EPSILON) return best;
-            const candidateTime = Number(candidate.totalTimeHours);
-            const bestTime = Number(best.totalTimeHours);
-            return Number.isFinite(candidateTime) &&
-                (!Number.isFinite(bestTime) || candidateTime < bestTime - MOONCAKE_ROUTE_SELECTION_EPSILON)
-                ? candidate
-                : best;
-        }, null);
+    function mooncakePreferLowerCost(best, candidate) {
+        if (!best) return candidate;
+        const cost = Number(candidate.totalCost);
+        const bestCost = Number(best.totalCost);
+        if (cost < bestCost - MOONCAKE_ROUTE_SELECTION_EPSILON) return candidate;
+        if (Math.abs(cost - bestCost) > MOONCAKE_ROUTE_SELECTION_EPSILON) return best;
+        const time = Number(candidate.totalTimeHours);
+        const bestTime = Number(best.totalTimeHours);
+        return Number.isFinite(time) && (!Number.isFinite(bestTime) || time < bestTime - MOONCAKE_ROUTE_SELECTION_EPSILON)
+            ? candidate : best;
     }
 
     function mooncakeSelectStandardHourlyRoute(candidates, options = {}) {
@@ -13841,8 +14090,6 @@
             ? Math.max(0, Number(options.standardHourlyWage))
             : mooncakeGetEnhancementStandardHourlyWage();
         const ranked = (candidates || [])
-            .filter(route => Number.isFinite(Number(route?.totalCost)) &&
-                Number.isFinite(Number(route?.totalTimeHours)) && Number(route.totalTimeHours) >= 0)
             .map(route => ({
                 route,
                 equivalentCost: mooncakeGetRouteEquivalentCost(route, standardHourlyWage)
@@ -13879,24 +14126,26 @@
         if (selectionMode === 'standard') {
             return mooncakeSelectStandardHourlyRoute(valid, options);
         }
-        const highestProfit = mooncakePickLowestCostTraditionalRoute(valid);
-        if (selectionMode === 'minCost' || !hasHourlySignal) return highestProfit;
-
-        const hourlyCandidates = valid.filter(candidate => Number.isFinite(Number(candidate.hourlyWage)));
-        const highestHourly = hourlyCandidates.length
-            ? mooncakePickHighestHourlyTraditionalRoute(hourlyCandidates)
-            : null;
-        if (!highestHourly) return highestProfit;
-        return highestHourly;
+        if (selectionMode !== 'minCost' && hasHourlySignal) {
+            const highestHourly = valid.reduce((best, candidate) => {
+                const hourly = Number(candidate.hourlyWage);
+                if (!Number.isFinite(hourly)) return best;
+                if (!best || hourly > Number(best.hourlyWage) + MOONCAKE_ROUTE_SELECTION_EPSILON) return candidate;
+                return Math.abs(hourly - Number(best.hourlyWage)) > MOONCAKE_ROUTE_SELECTION_EPSILON
+                    ? best : mooncakePreferLowerCost(best, candidate);
+            }, null);
+            if (highestHourly) return highestHourly;
+        }
+        return valid.reduce(mooncakePreferLowerCost, null);
     }
 
     // 找到最佳保护等级
     function findBestProtectLevel(itemHrid, targetLevel, marketData, targetPrice, options = {}) {
-        // Quantities, costs and durations are shared by all prices and objectives.
-        // Keep the original comparison fields and tie breakers for traditional routes.
-        const candidates = mooncakeBuildGenericEnhancementRouteCandidates(itemHrid, targetLevel, marketData, true);
-        if (!candidates) return null;
         const salePrice = targetPrice || marketData?.marketData?.[itemHrid]?.[targetLevel]?.a || 0;
+        const select = routes => mooncakeSelectTraditionalRouteByObjective(routes, options?.objective, salePrice > 0, options);
+        if (options?.quote?.traditional) return select(options.quote.traditional);
+        const candidates = mooncakeBuildGenericEnhancementRouteCandidates(itemHrid, targetLevel, marketData, true, options?.quote?.characterKey);
+        if (!candidates) return null;
         const netPrice = mooncakeGetMarketNetSaleUnitPrice(salePrice, itemHrid);
         const routes = candidates.traditionalRoutes.map(route => ({
             routeType: route.routeType,
@@ -13914,7 +14163,8 @@
             exp: route.exp,
             expPerHour: route.expPerHour
         }));
-        return mooncakeSelectTraditionalRouteByObjective(routes, options?.objective, salePrice > 0, options);
+        if (options?.quote) options.quote.traditional = routes;
+        return select(routes);
     }
 
     // 贤者之镜是确定性的合成路线，不属于普通强化的失败/保护马尔可夫过程。
@@ -14022,10 +14272,6 @@
         return highestLevel;
     }
 
-    function mooncakeGetMirrorArtisanMultiplier() {
-        return mooncakeGetArtisanMaterialMultiplier();
-    }
-
     function mooncakeGetArtisanCraftingCost(itemHrid, marketData, processedItems = new Set()) {
         if (!itemHrid || processedItems.has(itemHrid)) return 0;
         const recipe = getCraftingRecipe(itemHrid);
@@ -14033,8 +14279,7 @@
 
         const nextProcessed = new Set(processedItems);
         nextProcessed.add(itemHrid);
-        const artisanMultiplier = mooncakeGetMirrorArtisanMultiplier();
-        const recipeMaterialMultiplier = mooncakeGetRecipeMaterialMultiplier(itemHrid, artisanMultiplier);
+        const recipeMaterialMultiplier = mooncakeGetRecipeMaterialMultiplier(itemHrid, undefined, recipe.actionHrid);
         let totalCost = 0;
         for (const input of recipe.inputs) {
             const count = Number(input?.count);
@@ -14122,6 +14367,14 @@
             : { price: 0, source: null };
     }
 
+    // The Markov model counts protection triggers. Conservation only changes
+    // expected inventory consumption. Never discount actual drops or mirrors.
+    function mooncakeProtectionConsumption(triggers, hrid, conservation = getPlayerEnhanceParams().conservation) {
+        const count = Math.max(0, Number(triggers) || 0);
+        if (hrid === '/items/philosophers_mirror') return count;
+        return count * (1 - Math.min(100, Math.max(0, Number(conservation) || 0)) / 100);
+    }
+
     function mooncakeBuildEnhancementCostContext(itemHrid, marketData, options = {}) {
         const enhancementCosts = getEnhancementCosts(itemHrid);
         if (!Array.isArray(enhancementCosts)) return null;
@@ -14152,14 +14405,19 @@
         const baseResolution = resolveBaseItemPrice(itemHrid, marketData);
         const baseItemPrice = Number(baseResolution?.price ?? baseResolution);
         if (!(baseItemPrice > 0)) return null;
+        const playerParams = getPlayerEnhanceParams();
+        const itemLevel = getBaseItemLevel(itemHrid);
         return {
             itemHrid,
+            itemLevel,
+            playerParams,
             perActionCost,
             minProtectCost,
             protectionItemHrid,
             baseItemPrice,
             baseItemSource: typeof baseResolution === 'object' ? baseResolution?.source || null : null,
-            secondsPerAction: calcEnhancingSecondsPerAction(itemHrid),
+            conservation: Number(playerParams.conservation) || 0,
+            secondsPerAction: calcEnhancingSecondsPerAction(itemHrid, playerParams, itemLevel),
             traditionalPlans: new Map()
         };
     }
@@ -14214,9 +14472,8 @@
             for (let protectAt = firstProtectAt; protectAt <= level; protectAt++) {
                 let simulation;
                 try {
-                    simulation = exactLevel
-                        ? mooncakeEnhancelateExactLevel(context.itemHrid, level, protectAt)
-                        : Enhancelate(context.itemHrid, level, protectAt);
+                    // An approximate fallback cannot be used to price mirror components.
+                    simulation = Enhancelate(context.itemHrid, level, protectAt, null, 0, exactLevel, context);
                 } catch (_) { simulation = null; }
                 const actions = Number(simulation?.actions);
                 // A missing protection level or an approximate mirror input
@@ -14225,7 +14482,7 @@
                     context.simulationFailed = true;
                     return [];
                 }
-                const protects = Math.max(0, Number(simulation?.protectCount) || 0);
+                const protects = mooncakeProtectionConsumption(simulation?.protectCount, context.protectionItemHrid, context.conservation);
                 if (protects > 1e-9 && !(context.minProtectCost > 0)) continue;
                 const baseItemCount = Math.max(1, Number(simulation?.baseItemCount) || 1);
                 const materialCost = context.perActionCost * actions;
@@ -14264,7 +14521,7 @@
         const outputCount = Math.max(1, Number(relation.outputCount) || 1);
         // 当前已确认精炼一次只产出一件装备。若未来配方批量产出，不猜测强化等级如何分配。
         if (outputCount !== 1) return null;
-        const artisanMultiplier = mooncakeGetMirrorArtisanMultiplier();
+        const artisanMultiplier = mooncakeGetArtisanMaterialMultiplier(relation.actionHrid);
         let totalCost = 0;
         for (const input of relation.actionDetail.inputItems || []) {
             const count = Number(input?.count);
@@ -14330,70 +14587,66 @@
         };
     }
 
-    function mooncakeBuildMirrorRouteTemplate(itemHrid, targetLevel, marketData, options, mirrorOutputMin, getContext) {
+    function mooncakeBuildMirrorRouteTemplates(itemHrid, targetLevel, marketData, options, getContext) {
         const isRefined = String(itemHrid || '').endsWith('_refined');
-        let baseHrid = itemHrid;
-        let refinementRelation = null;
-        if (isRefined) {
-            refinementRelation = mooncakeGetRefinementActionForItem(itemHrid);
-            if (!refinementRelation || refinementRelation.refinedHrid !== itemHrid || !refinementRelation.baseHrid) return null;
-            baseHrid = refinementRelation.baseHrid;
-        }
-        const flow = mooncakeBuildFixedMirrorFlow(targetLevel, isRefined, mirrorOutputMin);
-        if (!flow) return null;
-        const mirror = options.resolveMirrorUnitCost(marketData);
-        if (!(mirror?.unitCost > 0)) return null;
+        const relation = isRefined ? mooncakeGetRefinementActionForItem(itemHrid) : null;
+        if (isRefined && (!relation?.baseHrid || relation.refinedHrid !== itemHrid)) return [];
+        const baseHrid = relation?.baseHrid || itemHrid;
 
-        const normalContext = getContext(baseHrid);
-        if (!normalContext) return null;
-        const components = [];
-        const addComponents = (sourceHrid, needs, kind, getPlans) => {
-            // 镜路线可以从 +12 之后任意等级开始；开始点以下仍必须按传统强化制造。
-            for (let level = 0; level < flow.mirrorOutputMin; level++) {
-                const quantity = Number(needs[level]) || 0;
-                if (!(quantity > 1e-12)) continue;
-                const plans = getPlans(level);
-                if (!plans.length) return false;
-                components.push({ itemHrid: sourceHrid, level, quantity, kind, plans });
+        // Share prices only inside this candidate build. Defer each read until a
+        // usable flow needs it so missing inputs keep the same price dependencies.
+        const templates = [];
+        let mirror, normalContext, carryoverCost;
+        const normalPlans = level => mooncakeBuildTraditionalUnitPlans(normalContext, level, { exactLevel: true });
+        const refinedPlans = level => {
+            const context = getContext(itemHrid);
+            const direct = context ? mooncakeBuildTraditionalUnitPlans(context, level, { exactLevel: true }) : [];
+            if (!(carryoverCost > 0)) return direct;
+            return [...direct, ...mooncakeBuildRefinementCarryoverPlans(normalPlans(level), carryoverCost, level)];
+        };
+        for (let minimum = MOONCAKE_MIRROR_OUTPUT_MIN_LEVEL; minimum <= targetLevel; minimum++) {
+            const flow = mooncakeBuildFixedMirrorFlow(targetLevel, isRefined, minimum);
+            if (!flow) continue;
+            if (!mirror) {
+                mirror = options.resolveMirrorUnitCost(marketData);
+                if (!(mirror?.unitCost > 0)) break;
+                normalContext = getContext(baseHrid);
+                if (!normalContext) break;
             }
-            return true;
-        };
-
-        if (!addComponents(baseHrid, flow.normalNeeds, 'normal', level => mooncakeBuildTraditionalUnitPlans(normalContext, level, { exactLevel: true }))) return null;
-        if (isRefined) {
-            const refinedContext = getContext(itemHrid);
-            const carryoverCost = mooncakeCalculateRefinementCarryoverCost(
-                refinementRelation,
-                marketData,
-                options.resolveRefinementMaterialPrice
-            );
-            const getRefinedPlans = level => {
-                const directPlans = refinedContext ? mooncakeBuildTraditionalUnitPlans(refinedContext, level, { exactLevel: true }) : [];
-                const carryoverPlans = carryoverCost > 0
-                    ? mooncakeBuildRefinementCarryoverPlans(
-                        mooncakeBuildTraditionalUnitPlans(normalContext, level, { exactLevel: true }),
-                        carryoverCost,
-                        level
-                    )
-                    : [];
-                return [...directPlans, ...carryoverPlans];
+            const components = [];
+            const addComponents = (sourceHrid, needs, kind, getPlans) => {
+                for (let level = 0; level < flow.mirrorOutputMin; level++) {
+                    const quantity = Number(needs[level]) || 0;
+                    if (!(quantity > 1e-12)) continue;
+                    const plans = getPlans(level);
+                    if (!plans.length) return false;
+                    components.push({ itemHrid: sourceHrid, level, quantity, kind, plans });
+                }
+                return true;
             };
-            if (!addComponents(itemHrid, flow.refinedNeeds, 'refined', getRefinedPlans)) return null;
+            if (!addComponents(baseHrid, flow.normalNeeds, 'normal', normalPlans)) continue;
+            if (isRefined) {
+                if (carryoverCost === undefined) {
+                    carryoverCost = mooncakeCalculateRefinementCarryoverCost(relation, marketData, options.resolveRefinementMaterialPrice);
+                }
+                if (!addComponents(itemHrid, flow.refinedNeeds, 'refined', refinedPlans)) continue;
+            }
+            if (!components.length || !(flow.mirrorCount > 0)) continue;
+            templates.push({
+                routeType: 'philosophersMirror',
+                mirrorStartLevel: flow.mirrorOutputMin - 1,
+                mirrorOutputMin: flow.mirrorOutputMin,
+                mirrorCount: flow.mirrorCount,
+                mirrorUnitCost: mirror.unitCost,
+                mirrorSource: mirror.source,
+                mirrorMarketAsk: mirror.marketAsk || 0,
+                mirrorCraftCost: mirror.craftCost || 0,
+                normalNeeds: flow.normalNeeds,
+                refinedNeeds: flow.refinedNeeds,
+                components
+            });
         }
-        if (!components.length || !(flow.mirrorCount > 0)) return null;
-        return {
-            routeType: 'philosophersMirror',
-            mirrorStartLevel: flow.mirrorOutputMin - 1,
-            mirrorOutputMin: flow.mirrorOutputMin,
-            mirrorCount: flow.mirrorCount,
-            mirrorUnitCost: mirror.unitCost,
-            mirrorSource: mirror.source,
-            mirrorMarketAsk: mirror.marketAsk || 0,
-            mirrorCraftCost: mirror.craftCost || 0,
-            normalNeeds: flow.normalNeeds,
-            refinedNeeds: flow.refinedNeeds,
-            components
-        };
+        return templates;
     }
 
     function mooncakePickMirrorComponentPlans(template, lambda = 0) {
@@ -14488,17 +14741,19 @@
         }
 
         let lambda = 0;
-        let lastSignature = '';
+        let previous = null;
         let bestRoute = null;
         for (let iteration = 0; iteration < 10; iteration++) {
             const selected = mooncakePickMirrorComponentPlans(template, lambda);
-            const signature = selected.map(component => `${component.itemHrid}:${component.level}:${component.plan.protectAt}`).join('|');
+            // Refinement can offer different plans at the same protection level.
+            if (previous && selected.every((component, i) => component.plan === previous[i].plan)) break;
             const route = mooncakeAggregateMirrorRoute(template, selected);
             if (!(route.totalTimeHours > 0)) return route;
             const nextLambda = (mooncakeGetMarketNetSaleUnitPrice(price) - route.totalCost) / route.totalTimeHours;
             bestRoute = route;
-            if (signature === lastSignature || Math.abs(nextLambda - lambda) < 0.01) break;
-            lastSignature = signature;
+            if (Math.abs(nextLambda - lambda) < 0.01 ||
+                (previous && selected.every((component, i) => component.plan.protectAt === previous[i].plan.protectAt))) break;
+            previous = selected;
             lambda = nextLambda;
         }
         return bestRoute;
@@ -14520,19 +14775,9 @@
             : [];
         if (!traditionalRoutes.length) return null;
 
-        const mirrorTemplates = [];
+        let mirrorTemplates = [];
         if (target >= MOONCAKE_MIRROR_OUTPUT_MIN_LEVEL && !options.traditionalOnly) {
-            for (let mirrorOutputMin = MOONCAKE_MIRROR_OUTPUT_MIN_LEVEL; mirrorOutputMin <= target; mirrorOutputMin++) {
-                const template = mooncakeBuildMirrorRouteTemplate(
-                    itemHrid,
-                    target,
-                    marketData,
-                    options,
-                    mirrorOutputMin,
-                    getContext
-                );
-                if (template) mirrorTemplates.push(template);
-            }
+            mirrorTemplates = mooncakeBuildMirrorRouteTemplates(itemHrid, target, marketData, options, getContext);
             for (const context of contextMemo.values()) {
                 if (context?.simulationFailed) return null;
             }
@@ -14603,10 +14848,10 @@
         };
     }
 
-    function mooncakeBuildGenericEnhancementRouteCandidates(itemHrid, targetLevel, marketData, traditionalOnly = false) {
+    function mooncakeBuildGenericEnhancementRouteCandidates(itemHrid, targetLevel, marketData, traditionalOnly = false, characterKey = null) {
         const pricingCapture = mooncakeBeginMarketPricingCapture(itemHrid, marketData);
         try {
-            const characterKey = `${mooncakeCharacterCalcSignature || 'live'}:${JSON.stringify(getPlayerEnhanceParams())}`;
+            characterKey ??= `${mooncakeCraftingProfileKey()}:${JSON.stringify(getPlayerEnhanceParams())}`;
             const canUseCache = marketData?.marketData === marketDataCache;
             const skipMirrors = traditionalOnly && targetLevel >= MOONCAKE_MIRROR_OUTPUT_MIN_LEVEL;
             const key = `${mooncakeGetItemPricingRevision(itemHrid)}|${characterKey}|${itemHrid}|${targetLevel}${skipMirrors ? '|traditional' : ''}`;
@@ -14641,22 +14886,19 @@
             const routeOptions = options && typeof options === 'object' ? options : {};
             const isRefined = String(itemHrid || '').endsWith('_refined');
             // 精炼白板的市场价和自制价已在白板成本中比较；精炼装备本身仍按保护等级选路线。
-            if (target < MOONCAKE_MIRROR_OUTPUT_MIN_LEVEL && !isRefined) {
-                return mooncakeBuildLegacyTraditionalRoute(itemHrid, target, marketData, price, {
-                    ...routeOptions,
-                    objective: selectionMode
-                });
+            if (isRefined || target >= MOONCAKE_MIRROR_OUTPUT_MIN_LEVEL) {
+                const quote = routeOptions.quote;
+                const candidates = quote?.candidates || mooncakeBuildGenericEnhancementRouteCandidates(
+                    itemHrid, target, marketData, false, quote?.characterKey
+                );
+                if (!candidates) return null;
+                if (quote) quote.candidates = candidates;
+                if (isRefined || candidates.mirrorTemplates?.length) {
+                    const route = mooncakeSelectEnhancementRoute(candidates, Number(price), selectionMode, routeOptions);
+                    if (route) return route;
+                }
             }
-            const candidates = mooncakeBuildGenericEnhancementRouteCandidates(itemHrid, target, marketData);
-            if (!candidates) return null;
-            if (!candidates?.mirrorTemplates?.length && !isRefined) {
-                return mooncakeBuildLegacyTraditionalRoute(itemHrid, target, marketData, price, {
-                    ...routeOptions,
-                    objective: selectionMode
-                });
-            }
-            const route = mooncakeSelectEnhancementRoute(candidates, Number(price), selectionMode, routeOptions);
-            return route || mooncakeBuildLegacyTraditionalRoute(itemHrid, target, marketData, price, {
+            return mooncakeBuildLegacyTraditionalRoute(itemHrid, target, marketData, price, {
                 ...routeOptions,
                 objective: selectionMode
             });
@@ -14760,29 +15002,24 @@
 
         const selectedObjective = getEnhancementRouteObjective();
         const sourceMarketData = marketData || getMarketData();
-        const characterKey = `${mooncakeCharacterCalcSignature || 'live'}:${JSON.stringify(getPlayerEnhanceParams())}`;
+        const characterKey = `${mooncakeCraftingProfileKey()}:${JSON.stringify(getPlayerEnhanceParams())}`;
         const canUseCache = sourceMarketData?.marketData === marketDataCache;
         const standardHourlyWage = mooncakeGetEnhancementStandardHourlyWage();
         const cacheKey = `${mooncakeGetItemPricingRevision(itemHrid)}|${characterKey}|${itemHrid}|${target}|${selectedPrice}|${standardHourlyWage}`;
         let routes = canUseCache ? mooncakeEnhancementRoutePairCache.get(cacheKey) : null;
 
         if (!routes) {
-            const highestHourly = mooncakeBuildEnhancementRouteObjectiveEntry(
-                mooncakeGetEnhancementRoute(itemHrid, target, sourceMarketData, selectedPrice, 'hourly'),
+            // Share only within this synchronous comparison. A different price or profile starts fresh.
+            const options = { standardHourlyWage, quote: { characterKey } };
+            const evaluate = objective => mooncakeBuildEnhancementRouteObjectiveEntry(
+                mooncakeGetEnhancementRoute(itemHrid, target, sourceMarketData, selectedPrice, objective, options),
                 selectedPrice
             );
+            const highestHourly = evaluate('hourly');
             if (!highestHourly) return null;
-            const highestProfit = mooncakeBuildEnhancementRouteObjectiveEntry(
-                mooncakeGetEnhancementRoute(itemHrid, target, sourceMarketData, selectedPrice, 'profit'),
-                selectedPrice
-            );
+            const highestProfit = evaluate('profit');
             if (!highestProfit) return null;
-            const standardHourly = mooncakeBuildEnhancementRouteObjectiveEntry(
-                mooncakeGetEnhancementRoute(itemHrid, target, sourceMarketData, selectedPrice, 'standard', {
-                    standardHourlyWage
-                }),
-                selectedPrice
-            );
+            const standardHourly = evaluate('standard');
             if (!standardHourly) return null;
             routes = { highestHourly, highestProfit, standardHourly };
             if (canUseCache) {
@@ -14865,65 +15102,6 @@
         return isZH ? '市场' : 'Market';
     }
 
-    // ======================
-    // 防自杀系统
-    // ======================
-    // The game exposes normal enhancement and Philosopher's Mirror synthesis
-    // through different flows. Keep that distinction explicit: the selector
-    // never treats a mirror as a normal protection material.
-    const MOONCAKE_ANTI_SUICIDE_PHILOSOPHERS_STONE_HRID = '/items/philosophers_stone';
-    const MOONCAKE_ANTI_SUICIDE_CELESTIAL_ENHANCER_HRID = '/items/celestial_enhancer';
-    const MOONCAKE_ANTI_SUICIDE_ENHANCEMENT_MIN_LEVEL = 13;
-    const MOONCAKE_ANTI_SUICIDE_STYLE_ID = 'MooncakeAntiSuicideStyle';
-    const MOONCAKE_ANTI_SUICIDE_MODAL_ID = 'MooncakeAntiSuicideModal';
-    const MOONCAKE_ANTI_SUICIDE_REPLAY_WINDOW_MS = 3000;
-    let mooncakeAntiSuicideBound = false;
-    let mooncakeAntiSuicideModal = null;
-    let mooncakeAntiSuicideAllowedAction = null;
-
-    function mooncakeIsAntiSuicideEnhancementEnabled() {
-        return config.features?.antiSuicideEnhancement !== false;
-    }
-
-    function mooncakeIsAntiSuicideAlchemyEnabled() {
-        return config.features?.antiSuicideAlchemy !== false;
-    }
-
-    function mooncakeSetAntiSuicideEnhancementEnabled(enabled) {
-        if (!config.features) config.features = {};
-        config.features.antiSuicideEnhancement = enabled !== false;
-        saveConfig();
-    }
-
-    function mooncakeSetAntiSuicideAlchemyEnabled(enabled) {
-        if (!config.features) config.features = {};
-        config.features.antiSuicideAlchemy = enabled !== false;
-        saveConfig();
-    }
-
-    function mooncakeFormatAntiSuicideQuote(quote, context = {}) {
-        return String(quote || '')
-            .replace(/\{item\}/g, String(context.itemName || (isZH ? '这件装备' : 'this item')))
-            .replace(/\{level\}/g, String(Number.isFinite(Number(context.level)) ? Number(context.level) : ''));
-    }
-
-    function mooncakePickAntiSuicideQuotes(kind, context = {}, count = 3) {
-        const antiSuicideQuotes = MOONCAKE_QUOTE_LIBRARY.antiSuicide || {};
-        const scopedQuotes = kind === 'alchemy'
-            ? antiSuicideQuotes.alchemy
-            : antiSuicideQuotes.enhancement;
-        const pool = [...(antiSuicideQuotes.common || []), ...(scopedQuotes || [])]
-            .filter(quote => typeof quote === 'string' && quote.trim());
-        const picked = [];
-        const available = [...pool];
-        const wanted = Math.max(1, Math.min(Number(count) || 1, available.length || 1));
-        while (available.length && picked.length < wanted) {
-            const index = Math.floor(Math.random() * available.length);
-            picked.push(mooncakeFormatAntiSuicideQuote(available.splice(index, 1)[0], context));
-        }
-        return picked.length ? picked : [isZH ? '请先停下来，确认这不是冲动操作。' : 'Pause and confirm this is not an impulsive action.'];
-    }
-
     function mooncakeGetEnhancementRouteMarketPrice(itemHrid, targetLevel, marketData = null) {
         const row = (marketData || getMarketData())?.marketData?.[itemHrid]?.[String(targetLevel)];
         const ask = Number(row?.a);
@@ -14933,9 +15111,7 @@
         return 0;
     }
 
-    // The recommendation resolver is shared by the route notice and the
-    // high-value normal-enhancement guard. Standard hourly can still select a
-    // route without a target-item quote because that quote is display-only.
+    // Standard hourly can select a route without a target-item quote.
     function mooncakeResolveCurrentEnhancementRoute(itemHrid, targetLevel, marketData = null) {
         const normalizedItemHrid = mooncakeNormalizeEnhanceItemHrid(itemHrid) || itemHrid;
         const target = Math.max(1, Math.min(20, Math.floor(Number(targetLevel) || 0)));
@@ -15013,548 +15189,6 @@
             ? (isZH ? '目标等级暂无实时市场报价，按最低预计成本给出路线提示。' : 'The target has no live market quote, so this uses the lowest expected cost route.')
             : (isZH ? '与当前强化路线设置共用同一套计算。' : 'Uses the same calculation as the current enhancement route setting.');
         return notice;
-    }
-
-    function mooncakeAntiSuicideGetElement(target) {
-        return target instanceof Element ? target : target?.parentElement instanceof Element ? target.parentElement : null;
-    }
-
-    function mooncakeAntiSuicideGetActionKey(element) {
-        const raw = String(
-            element?.getAttribute?.('data-action-hrid') ||
-            element?.getAttribute?.('data-action') ||
-            element?.getAttribute?.('href') ||
-            ''
-        ).toLowerCase();
-        if (raw.includes('/actions/alchemy/transmute') || raw === 'transmute' || raw.includes('transmute')) return 'transmute';
-        const label = String(element?.textContent || '').replace(/[\s\d.+]/g, '').trim().toLowerCase();
-        return label === '转化' || label === '轉化' || label === 'transmute' ? 'transmute' : null;
-    }
-
-    function mooncakeAntiSuicideGetActiveAlchemyActionKey(panel) {
-        const tabs = panel?.querySelector?.('[class*="AlchemyPanel_tabsComponentContainer"]') || panel;
-        const active = tabs?.querySelector?.('[role="tab"][aria-selected="true"], button.Mui-selected[role="tab"]');
-        return mooncakeAntiSuicideGetActionKey(active);
-    }
-
-    function mooncakeAntiSuicideGetAlchemySourceHrid(panel) {
-        const detail = panel?.querySelector?.('[class*="SkillActionDetail_alchemyComponent"]');
-        const inputs = detail?.querySelector?.('[class*="SkillActionDetail_inputs"]') || detail;
-        const item = inputs?.querySelector?.('[class*="Item_itemContainer"], [class*="Item_item"]');
-        return mooncakeNormalizeEnhanceItemHrid(mooncakeGetItemHridFromContainer(item));
-    }
-
-    function mooncakeAntiSuicideDropTableHasPhilosophersStone(dropTable) {
-        return Array.isArray(dropTable) && dropTable.some(entry =>
-            entry?.itemHrid === MOONCAKE_ANTI_SUICIDE_PHILOSOPHERS_STONE_HRID
-        );
-    }
-
-    function mooncakeAntiSuicideHasPhilosophersStonePool(itemHrid) {
-        const detail = mooncakeEnsureItemDetailMap()?.[itemHrid];
-        return mooncakeAntiSuicideDropTableHasPhilosophersStone(detail?.alchemyDetail?.transmuteDropTable);
-    }
-
-    function mooncakeAntiSuicideGetAlchemyContext(itemHrid) {
-        const normalizedItemHrid = mooncakeNormalizeEnhanceItemHrid(itemHrid);
-        if (!normalizedItemHrid || !mooncakeAntiSuicideHasPhilosophersStonePool(normalizedItemHrid)) return null;
-        return {
-            kind: 'alchemy',
-            itemHrid: normalizedItemHrid,
-            itemName: getItemName(normalizedItemHrid) || normalizedItemHrid,
-            quotes: mooncakePickAntiSuicideQuotes('alchemy', { itemName: getItemName(normalizedItemHrid) || normalizedItemHrid }, 3)
-        };
-    }
-
-    function mooncakeAntiSuicideFindAlchemyTabTarget(target) {
-        const element = mooncakeAntiSuicideGetElement(target);
-        const actionTarget = element?.closest?.('button, a, [role="tab"], [role="button"]');
-        const panel = actionTarget?.closest?.('[class*="AlchemyPanel_alchemyPanel"]');
-        if (!actionTarget || !panel) return null;
-        const tabContainer = actionTarget.closest?.('[class*="AlchemyPanel_tabsComponentContainer"]');
-        if (!tabContainer && actionTarget.getAttribute('role') !== 'tab') return null;
-        if (mooncakeAntiSuicideGetActionKey(actionTarget) !== 'transmute') return null;
-        const context = mooncakeAntiSuicideGetAlchemyContext(mooncakeAntiSuicideGetAlchemySourceHrid(panel));
-        return context ? { ...context, actionTarget } : null;
-    }
-
-    function mooncakeAntiSuicideFindAlchemyItemTarget(target) {
-        const element = mooncakeAntiSuicideGetElement(target);
-        const itemContainer = element?.closest?.('[class*="ItemSelector_itemContainer"], [class*="Item_itemContainer"], [class*="Item_item"]');
-        const itemList = itemContainer?.closest?.('[class*="ItemSelector_itemList"]');
-        // Item selectors are rendered in a portal on current game builds, so
-        // the list is often not a descendant of the Alchemy panel.
-        const panel = itemContainer?.closest?.('[class*="AlchemyPanel_alchemyPanel"]') ||
-            document.querySelector('[class*="AlchemyPanel_alchemyPanel"]');
-        if (!itemContainer || !itemList || !panel || mooncakeAntiSuicideGetActiveAlchemyActionKey(panel) !== 'transmute') return null;
-        const context = mooncakeAntiSuicideGetAlchemyContext(mooncakeGetItemHridFromContainer(itemContainer));
-        if (!context) return null;
-        const actionTarget = element.closest?.('[class*="Item_clickable"]') || itemContainer;
-        return { ...context, actionTarget, selectionTarget: true };
-    }
-
-    function mooncakeAntiSuicideFindEnhancementTarget(target) {
-        const element = mooncakeAntiSuicideGetElement(target);
-        const itemContainer = element?.closest?.('[class*="ItemSelector_itemContainer"], [class*="Item_itemContainer"], [class*="Item_item"]');
-        // As above, selector options can live in a React portal outside the
-        // visual panel while an enhancement action is being configured.
-        const panel = itemContainer?.closest?.('[class*="EnhancingPanel_enhancingPanel"]') || mooncakeFindEnhancingPanel();
-        if (!itemContainer || !panel) return null;
-        const itemHrid = mooncakeNormalizeEnhanceItemHrid(mooncakeGetItemHridFromContainer(itemContainer));
-        const level = mooncakeGetItemEnhancementLevelFromContainer(itemContainer);
-        if (itemHrid !== MOONCAKE_ANTI_SUICIDE_CELESTIAL_ENHANCER_HRID || level < MOONCAKE_ANTI_SUICIDE_ENHANCEMENT_MIN_LEVEL) return null;
-
-        const recommendation = mooncakeResolveCurrentEnhancementRoute(itemHrid, Math.min(20, level + 1));
-        const mirrorRecommended = recommendation?.route?.routeType === 'philosophersMirror';
-        const actionTarget = element.closest?.('[class*="Item_clickable"]') || itemContainer;
-        return {
-            kind: 'enhancement',
-            actionTarget,
-            selectionTarget: true,
-            itemHrid,
-            itemName: getItemName(itemHrid) || (isZH ? '星空强化器' : 'Celestial Enhancer'),
-            level,
-            recommendation,
-            mirrorRecommended,
-            quotes: mooncakePickAntiSuicideQuotes('enhancement', {
-                itemName: getItemName(itemHrid) || (isZH ? '星空强化器' : 'Celestial Enhancer'),
-                level
-            }, 3)
-        };
-    }
-
-    function mooncakeAntiSuicideAllowedActionMatches(allowed, descriptor) {
-        if (!allowed || !descriptor?.actionTarget) return false;
-        if (allowed.kind !== descriptor.kind || allowed.itemHrid !== descriptor.itemHrid) return false;
-        // React may rebuild a selector option while the confirmation overlay is
-        // open. The selected enhancement level is part of the action identity;
-        // alchemy selection has no independent level to compare.
-        return allowed.kind !== 'enhancement' || Number(allowed.level) === Number(descriptor.level);
-    }
-
-    function mooncakeAntiSuicideConsumeAllowedAction(descriptor, event = null) {
-        const allowed = mooncakeAntiSuicideAllowedAction;
-        if (!allowed || Date.now() > allowed.expiresAt) {
-            mooncakeAntiSuicideAllowedAction = null;
-            return false;
-        }
-        if (!mooncakeAntiSuicideAllowedActionMatches(allowed, descriptor)) return false;
-        // HTMLElement.click() is synthetic. Keep the short-lived permit after
-        // that replay so a game UI that only accepts pointer input can receive
-        // one immediate real retry without reopening the confirmation loop.
-        if (event?.isTrusted !== false) mooncakeAntiSuicideAllowedAction = null;
-        return true;
-    }
-
-    function mooncakeAntiSuicideCanReplayTarget(target) {
-        return target instanceof Element && target.isConnected && typeof target.dispatchEvent === 'function';
-    }
-
-    function mooncakeAntiSuicideGetReplayTargets(descriptor) {
-        const targets = [];
-        const appendTarget = target => {
-            if (!mooncakeAntiSuicideCanReplayTarget(target) || targets.includes(target)) return;
-            targets.push(target);
-        };
-        // The handler that commits an item selection lives on the clickable
-        // item container. Replaying a nested SVG/use node first can trigger
-        // the selector's click-away behavior before that handler runs.
-        appendTarget(descriptor?.actionTarget);
-        if (!descriptor?.selectionTarget || !descriptor?.itemHrid) return targets;
-
-        // The game's selector is sometimes rebuilt while the warning is open.
-        // Locate the fresh option by its immutable item identity so confirming
-        // can still complete the selection instead of making the player click
-        // it again and reopening the warning.
-        const expectedHrid = mooncakeNormalizeEnhanceItemHrid(descriptor.itemHrid);
-        const expectedLevel = Number(descriptor.level);
-        const candidates = document.querySelectorAll(
-            '[class*="ItemSelector_itemList"] [class*="ItemSelector_itemContainer"], '
-            + '[class*="ItemSelector_itemList"] [class*="Item_itemContainer"]'
-        );
-        candidates.forEach(candidate => {
-            const candidateHrid = mooncakeNormalizeEnhanceItemHrid(mooncakeGetItemHridFromContainer(candidate));
-            if (candidateHrid !== expectedHrid) return;
-            if (descriptor.kind === 'enhancement' && mooncakeGetItemEnhancementLevelFromContainer(candidate) !== expectedLevel) return;
-            appendTarget(candidate.querySelector?.('[class*="Item_clickable"]') || candidate);
-        });
-        // Preserve the exact original DOM target only as a final fallback;
-        // some game versions use it for nested controls, but it must not
-        // preempt the item container's selection handler.
-        appendTarget(descriptor?.replayTarget);
-        return targets;
-    }
-
-    function mooncakeAntiSuicideReplaySelectionMatches(descriptor) {
-        if (!descriptor?.selectionTarget) return true;
-        if (descriptor.kind === 'alchemy') {
-            const panel = document.querySelector('[class*="AlchemyPanel_alchemyPanel"]');
-            return mooncakeAntiSuicideGetAlchemySourceHrid(panel) === descriptor.itemHrid;
-        }
-        if (descriptor.kind === 'enhancement') {
-            const panel = mooncakeFindEnhancingPanel();
-            return mooncakeNormalizeEnhanceItemHrid(mooncakeGetEnhanceBaseItemHrid(panel)) === descriptor.itemHrid &&
-                mooncakeGetEnhanceBaseItemLevel(panel) === Number(descriptor.level);
-        }
-        return false;
-    }
-
-    function mooncakeAntiSuicideDispatchReplayActivation(target) {
-        if (!mooncakeAntiSuicideCanReplayTarget(target)) return false;
-        const eventBase = { bubbles: true, cancelable: true, composed: true, view: window };
-        const dispatch = (EventConstructor, type, options = {}) => {
-            if (typeof EventConstructor !== 'function') return;
-            try { target.dispatchEvent(new EventConstructor(type, { ...eventBase, ...options })); } catch (_) {}
-        };
-        // Several current game selectors commit on pointer/mouse down, not on
-        // HTMLElement.click(). Replay the full activation sequence before the
-        // native click fallback, including for SVG/image nodes clicked by hand.
-        dispatch(window.PointerEvent, 'pointerdown', { pointerId: 1, pointerType: 'mouse', isPrimary: true, button: 0, buttons: 1 });
-        dispatch(window.MouseEvent, 'mousedown', { button: 0, buttons: 1 });
-        dispatch(window.PointerEvent, 'pointerup', { pointerId: 1, pointerType: 'mouse', isPrimary: true, button: 0, buttons: 0 });
-        dispatch(window.MouseEvent, 'mouseup', { button: 0, buttons: 0 });
-        if (typeof target.click === 'function') {
-            try { target.click(); } catch (_) {}
-        } else {
-            dispatch(window.MouseEvent, 'click', { button: 0, buttons: 0 });
-        }
-        return true;
-    }
-
-    function mooncakeAntiSuicideConsumeAllowedReplayTarget(element, event = null) {
-        const allowed = mooncakeAntiSuicideAllowedAction;
-        if (!allowed || Date.now() > allowed.expiresAt) {
-            mooncakeAntiSuicideAllowedAction = null;
-            return false;
-        }
-        const targets = allowed.replayTargets || [];
-        const matches = targets.some(target => target === element || target?.contains?.(element) || element?.contains?.(target));
-        if (!matches) return false;
-        if (event?.isTrusted !== false) mooncakeAntiSuicideAllowedAction = null;
-        return true;
-    }
-
-    function mooncakeAntiSuicideReplayAction(descriptor) {
-        const replayTargets = mooncakeAntiSuicideGetReplayTargets(descriptor);
-        if (!replayTargets.length) return;
-        const allowedAction = {
-            target: descriptor.actionTarget,
-            kind: descriptor.kind,
-            itemHrid: descriptor.itemHrid,
-            level: descriptor.level,
-            replayTargets,
-            expiresAt: Date.now() + MOONCAKE_ANTI_SUICIDE_REPLAY_WINDOW_MS
-        };
-        mooncakeAntiSuicideAllowedAction = allowedAction;
-        requestAnimationFrame(() => {
-            if (mooncakeAntiSuicideAllowedAction !== allowedAction) return;
-            mooncakeAntiSuicideDispatchReplayActivation(replayTargets[0]);
-            if (!descriptor.selectionTarget) return;
-            requestAnimationFrame(() => {
-                if (mooncakeAntiSuicideAllowedAction !== allowedAction || mooncakeAntiSuicideReplaySelectionMatches(descriptor)) return;
-                const freshTargets = mooncakeAntiSuicideGetReplayTargets(descriptor);
-                freshTargets.forEach(target => {
-                    if (!allowedAction.replayTargets.includes(target)) allowedAction.replayTargets.push(target);
-                });
-                const fallbackTarget = freshTargets.find(target => target !== replayTargets[0]);
-                if (fallbackTarget) mooncakeAntiSuicideDispatchReplayActivation(fallbackTarget);
-            });
-        });
-        setTimeout(() => {
-            if (mooncakeAntiSuicideAllowedAction === allowedAction) mooncakeAntiSuicideAllowedAction = null;
-        }, MOONCAKE_ANTI_SUICIDE_REPLAY_WINDOW_MS + 100);
-    }
-
-    function mooncakeAntiSuicideShouldPassThroughSelection(descriptor) {
-        // Selecting an alchemy source is reversible: the player still has to
-        // explicitly start the native action afterwards. Let the real click
-        // reach the game, then hold the confirmation overlay above it. This
-        // avoids relying on an untrusted synthetic replay for React's portal
-        // selector while keeping the destructive action inaccessible.
-        return descriptor?.kind === 'alchemy' && descriptor.selectionTarget === true;
-    }
-
-    function mooncakeAntiSuicideIsVisible(element) {
-        if (!(element instanceof Element) || !element.isConnected || !element.getClientRects?.().length) return false;
-        const style = window.getComputedStyle?.(element);
-        return style?.display !== 'none' && style?.visibility !== 'hidden';
-    }
-
-    function mooncakeAntiSuicideGetAlchemySelectedItemSelector(panel, itemHrid) {
-        const expectedHrid = mooncakeNormalizeEnhanceItemHrid(itemHrid);
-        if (!panel || !expectedHrid) return null;
-        const candidates = panel.querySelectorAll(
-            '[class*="ItemSelector_itemSelector"], [class*="ItemSelector_itemContainer"]'
-        );
-        for (const candidate of candidates) {
-            if (candidate.closest?.('[class*="ItemSelector_itemList"]')) continue;
-            if (mooncakeNormalizeEnhanceItemHrid(mooncakeGetItemHridFromContainer(candidate)) === expectedHrid) return candidate;
-        }
-        return null;
-    }
-
-    function mooncakeAntiSuicideClearPassedThroughAlchemySelection(descriptor) {
-        if (!descriptor?.selectionPassThrough || descriptor.kind !== 'alchemy' || !descriptor.itemHrid) return;
-        const expectedHrid = mooncakeNormalizeEnhanceItemHrid(descriptor.itemHrid);
-        let attempt = 0;
-        const clear = () => {
-            const panel = document.querySelector('[class*="AlchemyPanel_alchemyPanel"]');
-            if (!panel || mooncakeAntiSuicideGetAlchemySourceHrid(panel) !== expectedHrid) return;
-
-            const openList = [...document.querySelectorAll('[class*="ItemSelector_itemList"]')]
-                .find(list => mooncakeAntiSuicideIsVisible(list));
-            const removeButton = openList?.querySelector?.('[class*="ItemSelector_removeButton"]');
-            if (removeButton) {
-                removeButton.click();
-                return;
-            }
-
-            const selector = mooncakeAntiSuicideGetAlchemySelectedItemSelector(panel, expectedHrid);
-            const clickTarget = selector?.querySelector?.('[class*="Item_clickable"]') || selector;
-            if (clickTarget) clickTarget.click();
-            if (attempt < 4) {
-                attempt += 1;
-                requestAnimationFrame(clear);
-            }
-        };
-        requestAnimationFrame(clear);
-    }
-
-    function mooncakeEnsureAntiSuicideStyle() {
-        if (document.getElementById(MOONCAKE_ANTI_SUICIDE_STYLE_ID)) return;
-        const style = document.createElement('style');
-        style.id = MOONCAKE_ANTI_SUICIDE_STYLE_ID;
-        style.textContent = `
-            #${MOONCAKE_ANTI_SUICIDE_MODAL_ID} {
-                position: fixed; inset: 0; z-index: 2147483647;
-                display: grid; place-items: center; box-sizing: border-box;
-                padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
-                background: rgba(5, 8, 15, .82); color: #edf4ff;
-                font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-            }
-            #${MOONCAKE_ANTI_SUICIDE_MODAL_ID} [data-mooncake-anti-suicide-dialog] {
-                width: min(500px, 100%); max-height: min(680px, calc(100dvh - 32px)); overflow: auto;
-                box-sizing: border-box; border: 1px solid rgba(255, 115, 115, .72); border-radius: 8px;
-                background: #101827; box-shadow: 0 18px 56px rgba(0, 0, 0, .62); padding: 18px;
-            }
-            #${MOONCAKE_ANTI_SUICIDE_MODAL_ID} [data-mooncake-anti-suicide-header] { display: flex; align-items: flex-start; gap: 12px; }
-            #${MOONCAKE_ANTI_SUICIDE_MODAL_ID} h2 { margin: 0; color: #ffb4a9; font-size: 19px; line-height: 1.35; }
-            #${MOONCAKE_ANTI_SUICIDE_MODAL_ID} p { margin: 10px 0 0; color: #c8d5e8; font-size: 14px; line-height: 1.55; }
-            #${MOONCAKE_ANTI_SUICIDE_MODAL_ID} [data-mooncake-anti-suicide-close] {
-                margin-left: auto; flex: 0 0 auto; width: 36px; min-height: 36px; border-radius: 6px;
-                border: 1px solid rgba(178, 194, 217, .38); background: rgba(47, 61, 83, .66); color: #dce8f9; cursor: pointer; font-size: 21px;
-            }
-            #${MOONCAKE_ANTI_SUICIDE_MODAL_ID} [data-mooncake-anti-suicide-quote] {
-                margin: 18px 0; padding: 15px; border-left: 3px solid #f5b45d; border-radius: 5px;
-                background: rgba(245, 180, 93, .09); color: #fff3d6; font-size: 17px; font-weight: 750; line-height: 1.55;
-            }
-            #${MOONCAKE_ANTI_SUICIDE_MODAL_ID} [data-mooncake-anti-suicide-progress] { color: #96a9c4; font-size: 12px; font-weight: 700; }
-            #${MOONCAKE_ANTI_SUICIDE_MODAL_ID} [data-mooncake-anti-suicide-actions] { display: grid; gap: 9px; margin-top: 18px; }
-            #${MOONCAKE_ANTI_SUICIDE_MODAL_ID} [data-mooncake-anti-suicide-actions] button {
-                min-height: 44px; border-radius: 6px; border: 1px solid rgba(169, 190, 219, .42);
-                background: rgba(46, 64, 91, .84); color: #edf4ff; cursor: pointer; font-size: 14px; font-weight: 800; line-height: 1.3; padding: 9px 12px;
-            }
-            #${MOONCAKE_ANTI_SUICIDE_MODAL_ID} [data-mooncake-anti-suicide-actions] button[data-variant="danger"] { border-color: rgba(255, 113, 113, .7); background: rgba(133, 44, 49, .84); color: #fff3f1; }
-            #${MOONCAKE_ANTI_SUICIDE_MODAL_ID} [data-mooncake-anti-suicide-actions] button[data-variant="plan"] { border-color: rgba(88, 209, 174, .7); background: rgba(21, 102, 83, .84); color: #e7fff8; }
-            #${MOONCAKE_ANTI_SUICIDE_MODAL_ID} [data-mooncake-anti-suicide-actions] button:hover { filter: brightness(1.12); }
-            @media (max-width: 520px) {
-                #${MOONCAKE_ANTI_SUICIDE_MODAL_ID} { padding: 10px; }
-                #${MOONCAKE_ANTI_SUICIDE_MODAL_ID} [data-mooncake-anti-suicide-dialog] { max-height: calc(100dvh - 20px); padding: 15px; }
-                #${MOONCAKE_ANTI_SUICIDE_MODAL_ID} h2 { font-size: 17px; }
-                #${MOONCAKE_ANTI_SUICIDE_MODAL_ID} [data-mooncake-anti-suicide-quote] { font-size: 16px; }
-            }
-        `;
-        (document.head || document.documentElement).appendChild(style);
-    }
-
-    function mooncakeOpenAntiSuicideModal(descriptor) {
-        if (!descriptor?.actionTarget || mooncakeAntiSuicideModal) return;
-        mooncakeEnsureAntiSuicideStyle();
-        const overlay = document.createElement('div');
-        overlay.id = MOONCAKE_ANTI_SUICIDE_MODAL_ID;
-        overlay.setAttribute('data-mooncake-anti-suicide-overlay', '1');
-        const dialog = document.createElement('section');
-        dialog.setAttribute('data-mooncake-anti-suicide-dialog', '1');
-        dialog.setAttribute('role', 'dialog');
-        dialog.setAttribute('aria-modal', 'true');
-        const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-        const quotes = Array.isArray(descriptor.quotes) && descriptor.quotes.length
-            ? descriptor.quotes
-            : mooncakePickAntiSuicideQuotes(descriptor.kind, descriptor, 3);
-        let step = 0;
-        let closed = false;
-
-        const close = (replay = false) => {
-            if (closed) return;
-            closed = true;
-            document.removeEventListener('keydown', onKeydown, true);
-            overlay.remove();
-            mooncakeAntiSuicideModal = null;
-            if (previousFocus?.isConnected) previousFocus.focus?.({ preventScroll: true });
-            if (descriptor.selectionPassThrough) {
-                if (!replay) mooncakeAntiSuicideClearPassedThroughAlchemySelection(descriptor);
-                return;
-            }
-            if (replay) mooncakeAntiSuicideReplayAction(descriptor);
-        };
-
-        const onKeydown = event => {
-            if (event.key !== 'Escape') return;
-            event.preventDefault();
-            event.stopPropagation();
-            close(false);
-        };
-
-        const appendAction = (host, label, variant, callback) => {
-            const button = document.createElement('button');
-            button.type = 'button';
-            if (variant) button.setAttribute('data-variant', variant);
-            button.textContent = label;
-            button.addEventListener('click', event => {
-                event.preventDefault();
-                event.stopPropagation();
-                callback();
-            });
-            host.appendChild(button);
-            return button;
-        };
-
-        const render = () => {
-            dialog.replaceChildren();
-            const header = document.createElement('div');
-            header.setAttribute('data-mooncake-anti-suicide-header', '1');
-            const heading = document.createElement('h2');
-            const isAlchemy = descriptor.kind === 'alchemy';
-            const mirrorText = descriptor.mirrorRecommended
-                ? (isZH ? '当前推荐路线是贤者之镜合成。' : 'The current recommendation is Philosopher\'s Mirror synthesis.')
-                : '';
-            heading.textContent = isAlchemy
-                ? (isZH ? '防自杀系统：贤者之石转化确认' : 'Safety system: Philosopher\'s Stone transmute')
-                : (isZH ? '防自杀系统：高价值强化确认' : 'Safety system: high-value enhancement');
-            const closeButton = document.createElement('button');
-            closeButton.type = 'button';
-            closeButton.setAttribute('data-mooncake-anti-suicide-close', '1');
-            closeButton.setAttribute('aria-label', isZH ? '取消操作' : 'Cancel action');
-            closeButton.textContent = '×';
-            closeButton.addEventListener('click', () => close(false));
-            header.append(heading, closeButton);
-            dialog.appendChild(header);
-
-            const detail = document.createElement('p');
-            detail.textContent = isAlchemy
-                ? (isZH
-                    ? `${descriptor.itemName} 的转化奖池包含贤者之石。请确认这次不是冲动操作。`
-                    : `${descriptor.itemName}'s transmute pool contains Philosopher's Stone. Confirm that this is not an impulsive action.`)
-                : (isZH
-                    ? `${descriptor.itemName} +${descriptor.level} 将进行普通强化。${mirrorText}`
-                    : `${descriptor.itemName} +${descriptor.level} is about to use normal enhancement. ${mirrorText}`);
-            dialog.appendChild(detail);
-
-            const actions = document.createElement('div');
-            actions.setAttribute('data-mooncake-anti-suicide-actions', '1');
-            if (step < quotes.length) {
-                const progress = document.createElement('div');
-                progress.setAttribute('data-mooncake-anti-suicide-progress', '1');
-                progress.textContent = isZH
-                    ? `戒赌语录 ${step + 1} / ${quotes.length}`
-                    : `Safety reminder ${step + 1} / ${quotes.length}`;
-                const quote = document.createElement('div');
-                quote.setAttribute('data-mooncake-anti-suicide-quote', '1');
-                quote.textContent = quotes[step];
-                dialog.append(progress, quote);
-                appendAction(actions, step + 1 < quotes.length
-                    ? (isZH ? '我已读完，下一条' : 'I read it, next reminder')
-                    : (isZH ? '我已读完，进入最终确认' : 'I read it, final confirmation'), '', () => {
-                    step += 1;
-                    render();
-                });
-                appendAction(actions, isZH ? '取消，暂不操作' : 'Cancel, do not continue', '', () => close(false));
-            } else if (isAlchemy) {
-                const finalHint = document.createElement('div');
-                finalHint.setAttribute('data-mooncake-anti-suicide-quote', '1');
-                finalHint.textContent = isZH
-                    ? '计划内转化会执行本次操作，并关闭“炼金戒赌”；逆天改命只放行本次，下次仍会再次提醒。'
-                    : 'A planned conversion proceeds and disables only Alchemy safety. Defy fate proceeds once and asks again next time.';
-                dialog.appendChild(finalHint);
-                appendAction(actions, isZH ? '这是计划内转化（关闭炼金保护）' : 'This is planned (disable Alchemy safety)', 'plan', () => {
-                    mooncakeSetAntiSuicideAlchemyEnabled(false);
-                    try { mooncakeRefreshEnhancementSettingsPanel(); } catch (_) {}
-                    close(true);
-                });
-                appendAction(actions, isZH ? '我要逆天改命（仅本次继续）' : 'Defy fate (continue once)', 'danger', () => close(true));
-                appendAction(actions, isZH ? '取消，继续保住家底' : 'Cancel and keep the safeguard', '', () => close(false));
-            } else {
-                const finalHint = document.createElement('div');
-                finalHint.setAttribute('data-mooncake-anti-suicide-quote', '1');
-                finalHint.textContent = descriptor.mirrorRecommended
-                    ? (isZH ? '贤者之镜路线已可用。继续代表你明确选择本次普通强化。' : 'A Philosopher\'s Mirror route is available. Continuing explicitly chooses normal enhancement this time.')
-                    : (isZH ? '继续代表你确认承担本次高价值普通强化风险。' : 'Continuing confirms that you accept this high-value normal enhancement risk.');
-                dialog.appendChild(finalHint);
-                appendAction(actions, isZH ? '确认继续普通强化' : 'Confirm normal enhancement', 'danger', () => close(true));
-                appendAction(actions, isZH ? '取消，返回路线规划' : 'Cancel and return to planning', '', () => close(false));
-            }
-            dialog.appendChild(actions);
-            const focusTarget = actions.querySelector('button');
-            requestAnimationFrame(() => focusTarget?.focus?.({ preventScroll: true }));
-        };
-
-        overlay.appendChild(dialog);
-        document.body.appendChild(overlay);
-        mooncakeAntiSuicideModal = overlay;
-        document.addEventListener('keydown', onKeydown, true);
-        render();
-    }
-
-    function mooncakeBlockAntiSuicideEvent(event) {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        event.stopPropagation();
-    }
-
-    function mooncakeHandleAntiSuicideAction(event) {
-        if (event.defaultPrevented || mooncakeAntiSuicideModal) return;
-        const element = mooncakeAntiSuicideGetElement(event.target);
-        if (!element || element.closest?.(`#${MOONCAKE_ANTI_SUICIDE_MODAL_ID}`)) return;
-        if (mooncakeAntiSuicideConsumeAllowedReplayTarget(element, event)) return;
-
-        let descriptor = null;
-        if (mooncakeIsAntiSuicideAlchemyEnabled()) {
-            descriptor = mooncakeAntiSuicideFindAlchemyTabTarget(element) || mooncakeAntiSuicideFindAlchemyItemTarget(element);
-        }
-        if (!descriptor && mooncakeIsAntiSuicideEnhancementEnabled()) {
-            descriptor = mooncakeAntiSuicideFindEnhancementTarget(element);
-        }
-        if (!descriptor?.actionTarget) return;
-        descriptor.replayTarget = element;
-        if (mooncakeAntiSuicideConsumeAllowedAction(descriptor, event)) return;
-        if (mooncakeAntiSuicideShouldPassThroughSelection(descriptor)) {
-            descriptor.selectionPassThrough = true;
-            mooncakeOpenAntiSuicideModal(descriptor);
-            return;
-        }
-        mooncakeBlockAntiSuicideEvent(event);
-        mooncakeOpenAntiSuicideModal(descriptor);
-    }
-
-    function hookMooncakeAntiSuicideSystem() {
-        if (mooncakeAntiSuicideBound) return;
-        mooncakeAntiSuicideBound = true;
-        document.addEventListener('click', mooncakeHandleAntiSuicideAction, true);
-        document.addEventListener('keydown', event => {
-            if (event.key !== 'Enter' && event.key !== ' ') return;
-            if (event.repeat || mooncakeAntiSuicideModal) return;
-            const active = document.activeElement;
-            if (!(active instanceof Element)) return;
-            const syntheticClick = {
-                target: active,
-                isTrusted: event.isTrusted,
-                defaultPrevented: false,
-                preventDefault: () => event.preventDefault(),
-                stopImmediatePropagation: () => event.stopImmediatePropagation(),
-                stopPropagation: () => event.stopPropagation()
-            };
-            mooncakeHandleAntiSuicideAction(syntheticClick);
-        }, true);
     }
 
     // ======================
@@ -15930,7 +15564,7 @@
         if (!match) return null;
 
         const actionLabel = match[1].trim();
-        const inputLabel = match[2].trim();
+        const inputLabel = mooncakeNormalizeEnhancementLootItemName(match[2]);
         const attempts = mooncakeParseLootQuantity(match[3]);
         if (!actionLabel || !inputLabel || !(attempts > 0)) return null;
 
@@ -16556,7 +16190,7 @@
         // 重新计算使用用户选择的保护等级的期望值
         const sim = Enhancelate(itemHrid, targetLevel, protectAt, null, startLevel);
         const expectedMaterialCost = bestStrategy.perActionCost * sim.actions;
-        const expectedProtectCost = bestStrategy.minProtectCost * sim.protectCount;
+        const expectedProtectCost = bestStrategy.minProtectCost * mooncakeProtectionConsumption(sim.protectCount, bestStrategy.protectionItemHrid);
         const expectedTotalCost = expectedMaterialCost + expectedProtectCost;
 
         // 计算实际消耗
@@ -17184,9 +16818,9 @@
             averageActions !== null && secondsPerAction !== null ? averageActions * secondsPerAction : null
         );
         const averageProtects = mooncakeFirstFiniteRiskValue(
+            route.expectedProtects,
             protections.mean,
-            protections.expected,
-            route.expectedProtects
+            protections.expected
         );
         const totalTimeHours = mooncakeFirstFiniteRiskValue(
             entry.totalTimeHours,
@@ -17908,6 +17542,7 @@
     let mooncakeMarketHistoryLastRenderAt = 0;
     let mooncakeMarketHistoryWriteTimer = 0;
     let mooncakeMarketHistoryPendingWrites = null;
+    let mooncakeHistorySnapshot = null;
     let mooncakeMarketHistoryStackingState = null;
     let mooncakeBargainRecipeIndex = null;
     const mooncakeBargainHistoryPriceCache = new Map();
@@ -18149,13 +17784,14 @@
         document.querySelectorAll(`[${MOONCAKE_MARKET_PERSONAL_TRADE_HISTORY_ATTR}="1"]`).forEach(node => node.remove());
     }
 
-    function mooncakeFindMarketPriceRangeTextNode(currentItem) {
-        if (!currentItem?.isConnected) return null;
+    function mooncakeFindMarketPriceRangeAnchor(info) {
+        // Native markup is independent of the game's language. Older versions
+        // may only have a text label alongside the item.
+        const label = info.querySelector('[class*="MarketplacePanel_tradableRange"] [class*="MarketplacePanel_metadataLabel"]');
+        if (label) return label;
         const rangePattern = /(?:可交易区间|tradeable\s+range|tradable\s+range)/i;
-        // The range lives beside the current item within MarketplacePanel_infoContainer,
-        // rather than inside the current item itself.
-        const searchRoot = currentItem.closest?.('[class*="MarketplacePanel_infoContainer"]') || currentItem;
-        const walker = document.createTreeWalker(searchRoot, NodeFilter.SHOW_TEXT);
+        if (!rangePattern.test(info.textContent)) return null;
+        const walker = document.createTreeWalker(info, NodeFilter.SHOW_TEXT);
         let node = walker.nextNode();
         while (node) {
             if (rangePattern.test(node.textContent || '')) return node;
@@ -18164,16 +17800,21 @@
         return null;
     }
 
-    function mooncakeBuildMarketPersonalTradeHistoryDisplay(badge, entry) {
+    function mooncakeBuildMarketPersonalTradeHistoryDisplay(badge, entry, standalone) {
         badge.replaceChildren();
+        if (standalone) badge.dataset.mooncakeTradeStandalone = '1';
+        else delete badge.dataset.mooncakeTradeStandalone;
         Object.assign(badge.style, {
             display: 'inline-flex',
             alignItems: 'center',
             gap: '4px',
-            marginRight: '8px',
+            gridColumn: standalone ? '1 / -1' : '',
+            gridRow: standalone ? '1' : '',
+            justifySelf: standalone ? 'center' : '',
+            marginRight: standalone ? '0' : '8px',
             whiteSpace: 'nowrap',
             verticalAlign: 'middle',
-            fontSize: 'inherit',
+            fontSize: standalone ? 'var(--font-size-sm, 13px)' : 'inherit',
             fontWeight: '700',
             color: 'rgba(220,231,255,.78)'
         });
@@ -18206,27 +17847,35 @@
         const history = mooncakeEnsureMarketPersonalTradeHistoryLoaded();
         const level = Math.max(0, Math.min(20, Math.floor(Number(enhancementLevel) || 0)));
         const entry = mooncakeNormalizeMarketPersonalTradeHistoryEntry(history[`${itemHrid}:${level}`]);
-        const rangeTextNode = entry ? mooncakeFindMarketPriceRangeTextNode(currentItem) : null;
-        if (!entry || !rangeTextNode?.parentNode) {
+        if (!entry || !currentItem?.isConnected) {
             mooncakeRemoveMarketPersonalTradeHistoryDisplay();
             return;
         }
-        const badgeHost = rangeTextNode.parentNode;
-        let badge = badgeHost.querySelector(`[${MOONCAKE_MARKET_PERSONAL_TRADE_HISTORY_ATTR}="1"]`);
-        document.querySelectorAll(`[${MOONCAKE_MARKET_PERSONAL_TRADE_HISTORY_ATTR}="1"]`).forEach(node => {
+        // With price bands disabled the game omits the entire metadata row.
+        // Use its grid slot above the item, then move back beside the range.
+        const info = currentItem.closest('[class*="MarketplacePanel_infoContainer"]');
+        const anchor = mooncakeFindMarketPriceRangeAnchor(info || currentItem);
+        const badgeHost = anchor?.parentElement || info;
+        if (!badgeHost) {
+            mooncakeRemoveMarketPersonalTradeHistoryDisplay();
+            return;
+        }
+        const selector = `[${MOONCAKE_MARKET_PERSONAL_TRADE_HISTORY_ATTR}="1"]`;
+        let badge = (info || currentItem).querySelector(selector);
+        document.querySelectorAll(selector).forEach(node => {
             if (node !== badge) node.remove();
         });
         if (!badge) {
             badge = document.createElement('span');
             badge.setAttribute(MOONCAKE_MARKET_PERSONAL_TRADE_HISTORY_ATTR, '1');
         }
-        const signature = [entry.sell || '', entry.sellAt || '', entry.buy || '', entry.buyAt || ''].join(':');
+        const signature = [!anchor, entry.sell || '', entry.sellAt || '', entry.buy || '', entry.buyAt || ''].join(':');
         if (badge.dataset.mooncakeMarketPersonalTradeHistorySignature !== signature) {
             badge.dataset.mooncakeMarketPersonalTradeHistorySignature = signature;
-            mooncakeBuildMarketPersonalTradeHistoryDisplay(badge, entry);
+            mooncakeBuildMarketPersonalTradeHistoryDisplay(badge, entry, !anchor);
         }
-        if (badge.parentNode !== badgeHost || badge.nextSibling !== rangeTextNode) {
-            badgeHost.insertBefore(badge, rangeTextNode);
+        if (badge.parentNode !== badgeHost || (anchor && badge.nextSibling !== anchor)) {
+            badgeHost.insertBefore(badge, anchor);
         }
     }
 
@@ -18673,7 +18322,11 @@
     function mooncakeReadMarketHistoryCache() {
         try {
             const raw = localStorage.getItem(MOONCAKE_MARKET_HISTORY_CACHE_KEY);
-            return raw ? JSON.parse(raw) || {} : {};
+            // Recheck storage across tabs, but only parse a changed snapshot.
+            if (mooncakeHistorySnapshot?.raw !== raw) {
+                mooncakeHistorySnapshot = { raw, entries: raw ? JSON.parse(raw) || {} : {} };
+            }
+            return mooncakeHistorySnapshot.entries;
         } catch (_) {
             return {};
         }
@@ -18696,9 +18349,8 @@
 
     function mooncakeIsMarketHistoryCacheFresh(entry, now = Date.now()) {
         const rate = entry?.windows?.hourlyVolume5d;
-        // Discard the old browser-clock window after upgrading. A genuinely
-        // incomplete response should be retried sooner than a complete one.
-        if (rate?.windowMode !== 'latest-hour') return false;
+        // Older cached windows discarded all volume when one sample was missing.
+        if (rate?.windowMode !== 'latest-hour-v2') return false;
         const ttl = rate.complete ? MOONCAKE_MARKET_HISTORY_TTL : 30 * 1000;
         const age = now - Number(entry.timestamp);
         return Number.isFinite(age) && age >= 0 && age < ttl;
@@ -18706,29 +18358,15 @@
 
     function mooncakeGetCachedMarketHistory(itemHrid, variant, readPersistentCache = mooncakeReadMarketHistoryCache) {
         const key = mooncakeMarketHistoryCacheKey(itemHrid, variant);
-        const memory = MOONCAKE_MARKET_HISTORY_MEMORY_CACHE.get(key);
-        if (mooncakeIsMarketHistoryCacheFresh(memory)) {
-            mooncakeSetBoundedMapEntry(
-                MOONCAKE_MARKET_HISTORY_MEMORY_CACHE,
-                key,
-                memory,
-                MOONCAKE_MARKET_HISTORY_MAX_ENTRIES
-            );
-            return memory.windows;
+        const cache = MOONCAKE_MARKET_HISTORY_MEMORY_CACHE;
+        let entry = cache.get(key);
+        if (!mooncakeIsMarketHistoryCacheFresh(entry)) {
+            if (entry) cache.delete(key);
+            entry = readPersistentCache()[key];
+            if (!mooncakeIsMarketHistoryCacheFresh(entry)) return null;
         }
-        if (memory) MOONCAKE_MARKET_HISTORY_MEMORY_CACHE.delete(key);
-        const cache = readPersistentCache();
-        const stored = cache[key];
-        if (mooncakeIsMarketHistoryCacheFresh(stored)) {
-            mooncakeSetBoundedMapEntry(
-                MOONCAKE_MARKET_HISTORY_MEMORY_CACHE,
-                key,
-                stored,
-                MOONCAKE_MARKET_HISTORY_MAX_ENTRIES
-            );
-            return stored.windows;
-        }
-        return null;
+        mooncakeSetBoundedMapEntry(cache, key, entry, MOONCAKE_MARKET_HISTORY_MAX_ENTRIES);
+        return entry.windows;
     }
 
     function mooncakeSetCachedMarketHistory(itemHrid, variant, windows, options = {}) {
@@ -18750,9 +18388,7 @@
             const pending = mooncakeMarketHistoryPendingWrites;
             mooncakeMarketHistoryPendingWrites = null;
             if (!pending) return;
-            const cache = mooncakeReadMarketHistoryCache();
-            Object.assign(cache, pending);
-            mooncakeWriteMarketHistoryCache(cache);
+            mooncakeWriteMarketHistoryCache({ ...mooncakeReadMarketHistoryCache(), ...pending });
         }, 250);
     }
 
@@ -18889,15 +18525,8 @@
         const result = {};
         const missingByHrid = new Map();
         if (!options.force) {
-            let persistentCache = null;
-            let persistentCacheLoaded = false;
-            const readPersistentCache = () => {
-                if (!persistentCacheLoaded) {
-                    persistentCache = mooncakeReadMarketHistoryCache();
-                    persistentCacheLoaded = true;
-                }
-                return persistentCache;
-            };
+            let persistentCache;
+            const readPersistentCache = () => persistentCache ??= mooncakeReadMarketHistoryCache();
             for (const hrid of hrids) {
                 for (const level of levels) {
                     const cached = mooncakeGetCachedMarketHistory(hrid, level, readPersistentCache);
@@ -18955,7 +18584,7 @@
                     try {
                         const res = await fetch(`${MOONCAKE_MARKET_HISTORY_API}?${requestParams.toString()}`, {
                             signal,
-                            cache: attempt > 0 ? 'no-store' : 'default',
+                            cache: options.force || attempt > 0 ? 'no-store' : 'default',
                             headers: { accept: 'application/json' }
                         });
                         if (!res.ok) {
@@ -19020,37 +18649,23 @@
                 if (timeline) timeline.push({ time: Math.floor(tradeAt), price, volume });
             }
         }
-        if (!points.length) {
-            return {
-                minPrice: 0,
-                maxPrice: 0,
-                p10Price: 0,
-                medianPrice: 0,
-                p90Price: 0,
-                activeTradePeriods: 0,
-                latestTradeAt: 0,
-                timeline: []
-            };
-        }
 
         points.sort((a, b) => a.price - b.price);
         const total = points.reduce((sum, item) => sum + item.volume, 0);
-        const priceAtPercentile = percentile => {
-            const target = total * percentile;
-            let accumulated = 0;
-            for (const item of points) {
-                accumulated += item.volume;
-                if (accumulated >= target) return item.price;
+        let cumulative = 0, p10Price = 0, medianPrice = 0, p90Price = 0;
+        for (const { price, volume } of points) {
+            cumulative += volume;
+            if (!p10Price && cumulative >= total * 0.1) p10Price = price;
+            if (!medianPrice && cumulative >= total * 0.5) medianPrice = price;
+            if (cumulative >= total * 0.9) {
+                p90Price = price;
+                break;
             }
-            return points.at(-1)?.price || 0;
-        };
-
+        }
         return {
             minPrice: points[0]?.price || 0,
             maxPrice: points.at(-1)?.price || 0,
-            p10Price: priceAtPercentile(0.1),
-            medianPrice: priceAtPercentile(0.5),
-            p90Price: priceAtPercentile(0.9),
+            p10Price, medianPrice, p90Price,
             activeTradePeriods: points.length,
             latestTradeAt,
             timeline: timeline
@@ -19155,34 +18770,35 @@
     }
 
     function mooncakeEstimateMarketHistorySideVolumes(rows) {
-        const orderedRows = (rows || []).map((item, index) => ({ item, index, time: Number(item?.time) }));
+        let orderedRows = rows || [];
         let lastTime = -Infinity;
-        const needsSort = orderedRows.some(entry => {
-            if (!Number.isFinite(entry.time)) return false;
-            if (entry.time < lastTime) return true;
-            lastTime = entry.time;
-            return false;
-        });
-        if (needsSort) {
-            orderedRows.sort((left, right) => {
-                const leftTime = Number.isFinite(left.time) ? left.time : Infinity;
-                const rightTime = Number.isFinite(right.time) ? right.time : Infinity;
-                return leftTime - rightTime || left.index - right.index;
-            });
+        for (const item of orderedRows) {
+            const time = Number(item?.time);
+            if (!Number.isFinite(time)) continue;
+            if (time < lastTime) {
+                // Modern array sort is stable. Preserve equal-time quote order
+                // and leave the caller's data untouched.
+                const key = row => {
+                    const t = Number(row?.time);
+                    return Number.isFinite(t) ? t : Infinity;
+                };
+                orderedRows = orderedRows.slice().sort((a, b) => key(a) - key(b));
+                break;
+            }
+            lastTime = time;
         }
         const fallbackQuoteMaxAge = 2 * 60 * 60;
-        let previousQuote = null;
+        let previousAsk = 0, previousBid = 0, previousTime = -Infinity;
         let buyVolume = 0;
         let totalVolume = 0;
 
-        for (const entry of orderedRows) {
-            const item = entry.item;
-            const time = entry.time;
+        for (const item of orderedRows) {
+            const time = Number(item?.time);
             const ask = Number(item?.a);
             const bid = Number(item?.b);
             const hasCurrentQuote = Number.isFinite(ask) && Number.isFinite(bid) && ask > bid && bid > 0;
-            const hasFreshFallback = previousQuote && Number.isFinite(time)
-                && time >= previousQuote.time && time - previousQuote.time <= fallbackQuoteMaxAge;
+            const hasFreshFallback = Number.isFinite(time)
+                && time >= previousTime && time - previousTime <= fallbackQuoteMaxAge;
             const price = Number(item?.p);
             const volume = Number(item?.v);
 
@@ -19190,11 +18806,11 @@
                 let quoteAsk = ask;
                 let quoteBid = bid;
                 if (!hasCurrentQuote && hasFreshFallback) {
-                    if (!(quoteAsk > 0)) quoteAsk = previousQuote.ask;
-                    if (!(quoteBid > 0)) quoteBid = previousQuote.bid;
+                    if (!(quoteAsk > 0)) quoteAsk = previousAsk;
+                    if (!(quoteBid > 0)) quoteBid = previousBid;
                     if (!(quoteAsk > quoteBid && quoteBid > 0)) {
-                        quoteAsk = previousQuote.ask;
-                        quoteBid = previousQuote.bid;
+                        quoteAsk = previousAsk;
+                        quoteBid = previousBid;
                     }
                 }
 
@@ -19212,7 +18828,9 @@
 
             // Keep the latest complete quote for a nearby incomplete historical record.
             if (hasCurrentQuote && Number.isFinite(time)) {
-                previousQuote = { ask, bid, time };
+                previousAsk = ask;
+                previousBid = bid;
+                previousTime = time;
             }
         }
 
@@ -19227,37 +18845,57 @@
     function mooncakeGetMarketHistoryHourlyVolume(history, now = Date.now()) {
         const hours = 120;
         const hourMs = 60 * 60 * 1000;
-        const points = new Map();
-        let endTime = 0;
-        for (const item of Array.isArray(history) ? history : []) {
-            const timestamp = Number(item?.time) * 1000;
-            if (!Number.isFinite(timestamp) || timestamp <= 0 || timestamp > now) continue;
-            // The API supplies hourly volume snapshots (including zero-volume
-            // hours). Anchor to its latest sample, not the browser clock: a
-            // delayed next sample must not discard an otherwise complete day.
-            // Calendar-hour buckets also tolerate small sampling-time jitter.
+        const rows = Array.isArray(history) ? history : [];
+        const sampleTime = item => {
+            const t = Number(item?.time) * 1000;
+            return !Number.isFinite(t) || t <= 0 || t > now ? 0 : t;
+        };
+        let endTime = 0, minHour = Infinity, lastHour = -Infinity, unique = true;
+        for (const item of rows) {
+            const timestamp = sampleTime(item);
+            if (!timestamp) continue;
             const hour = Math.floor(timestamp / hourMs);
+            if (hour >= minHour && hour <= lastHour) unique = false;
+            minHour = Math.min(hour, minHour);
+            lastHour = Math.max(hour, lastHour);
             endTime = Math.max(endTime, timestamp);
-            if (!points.has(hour) || timestamp >= points.get(hour).timestamp) {
-                points.set(hour, { timestamp, volume: item?.v == null || item.v === '' ? NaN : Number(item.v) });
-            }
         }
-        const lastHour = Math.floor(endTime / hourMs);
+        // Each ordered feed normally has one row per hour. A duplicate or
+        // out-of-order feed must retain the last snapshot for each hour.
+        let samples = rows;
+        if (!unique) {
+            const points = new Map();
+            for (const item of rows) {
+                const timestamp = sampleTime(item);
+                if (!timestamp) continue;
+                const hour = Math.floor(timestamp / hourMs);
+                const previous = points.get(hour);
+                if (!previous || timestamp >= Number(previous.time) * 1000) points.set(hour, item);
+            }
+            samples = points.values();
+        }
         let coveredHours = 0;
         let total = 0;
-        for (const [hour, { volume }] of points) {
-            if (hour <= lastHour - hours || hour > lastHour) continue;
+        for (const item of samples) {
+            const timestamp = sampleTime(item);
+            if (!timestamp || Math.floor(timestamp / hourMs) <= lastHour - hours) continue;
+            const raw = item.v;
+            const volume = typeof raw === 'string' && raw.trim() ? Number(raw) : raw;
             if (!Number.isFinite(volume) || volume < 0) continue;
             coveredHours += 1;
             total += volume;
         }
         const complete = coveredHours === hours && Number.isFinite(total);
+        // A feed outage can omit the same hour for every item. Only estimate
+        // with at least 95% coverage. Observed zeroes count, missing hours don't.
+        const estimate = !complete && coveredHours >= hours * .95 && total > 0 && Number.isFinite(total);
         return {
-            windowMode: 'latest-hour',
+            windowMode: 'latest-hour-v2',
             hours, startTime: (endTime || now) - hours * hourMs,
             endTime: endTime || null, coveredHours, complete,
             volume: complete ? total : null,
-            hourlyVolume: complete ? total / hours : null
+            hourlyVolume: complete ? total / hours : null,
+            estimatedHourlyVolume: estimate ? total / coveredHours : null
         };
     }
 
@@ -19267,17 +18905,22 @@
         const now = Date.now();
         const windows = { hourlyVolume5d: mooncakeGetMarketHistoryHourlyVolume(history, now) };
         const timeline = includeTimeline ? {} : null;
-        for (const days of MOONCAKE_MARKET_HISTORY_WINDOWS) {
+        const nowSeconds = Math.floor(now / 1000);
+        let remaining = history || [];
+        // Filter smaller windows from larger ones without reordering inputs.
+        for (let i = MOONCAKE_MARKET_HISTORY_WINDOWS.length - 1; i >= 0; i--) {
+            const days = MOONCAKE_MARKET_HISTORY_WINDOWS[i];
             const minTime = now - days * 24 * 60 * 60 * 1000;
-            const rows = (history || []).filter(item => Number(item?.time) * 1000 >= minTime);
-            const volume = rows.reduce((sum, item) => sum + Math.max(0, Number(item.v) || 0), 0);
-            const turnover = rows.reduce((sum, item) => {
+            const rows = [];
+            let volume = 0, turnover = 0;
+            for (const item of remaining) {
+                if (!(Number(item?.time) * 1000 >= minTime)) continue;
+                rows.push(item);
                 const v = Math.max(0, Number(item.v) || 0);
-                const p = Math.max(0, Number(item.p) || 0);
-                return sum + v * p;
-            }, 250);
-            let buyVolume = 0;
-            let sellVolume = 0;
+                volume += v;
+                turnover += v * Math.max(0, Number(item.p) || 0);
+            }
+            remaining = rows;
             const priceStats = mooncakeGetMarketHistoryPriceStats(rows, { includeTimeline });
             const minPrice = priceStats.minPrice > 0
                 ? mooncakeMarketHistoryPriceTier(priceStats.minPrice, 'down', enhancementLevel)
@@ -19285,7 +18928,7 @@
             const maxPrice = priceStats.maxPrice > 0
                 ? mooncakeMarketHistoryPriceTier(priceStats.maxPrice, 'up', enhancementLevel)
                 : 0;
-            ({ buyVolume, sellVolume } = mooncakeEstimateMarketHistorySideVolumes(rows));
+            const { buyVolume, sellVolume } = mooncakeEstimateMarketHistorySideVolumes(rows);
             windows[days] = {
                 volume,
                 turnover,
@@ -19301,10 +18944,12 @@
                 maxPrice
             };
             if (timeline) {
-                const nowSeconds = Math.floor(now / 1000);
+                // Price stats already normalized and sorted these points.
+                const trades = priceStats.timeline.filter(p => p.time > 0 &&
+                    p.time >= nowSeconds - days * 86400 && p.time <= nowSeconds);
                 timeline[days] = {
-                    chart: mooncakeBuildMarketHistoryTimelinePoints(priceStats.timeline, days, nowSeconds),
-                    trades: mooncakeBuildMarketHistoryTradeRecords(priceStats.timeline, days, nowSeconds)
+                    chart: mooncakeBuildMarketHistoryTimelinePoints(trades, days, nowSeconds, { prepared: true }),
+                    trades: mooncakeBuildMarketHistoryTradeRecords(trades, days, nowSeconds, { prepared: true })
                 };
             }
         }
@@ -19422,54 +19067,39 @@
         return `${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
     }
 
-    function mooncakeBuildMarketHistoryTimelinePoints(rawPoints, days, nowSeconds = Math.floor(Date.now() / 1000)) {
+    function mooncakeBuildMarketHistoryTimelinePoints(rawPoints, days, nowSeconds = Math.floor(Date.now() / 1000), { prepared = false } = {}) {
         const windowDays = Math.max(1, Math.floor(Number(days) || 1));
         const binSeconds = windowDays <= 1 ? 15 * 60 : windowDays <= 3 ? 60 * 60 : 2 * 60 * 60;
         const windowEnd = Math.floor(Number(nowSeconds) || Date.now() / 1000);
         const windowStart = windowEnd - windowDays * 24 * 60 * 60;
-        const points = (Array.isArray(rawPoints) ? rawPoints : [])
-            .map(point => ({
-                time: Math.floor(Number(point?.time)),
-                price: Number(point?.price),
-                volume: Number(point?.volume)
-            }))
-            .filter(point => Number.isFinite(point.time) && point.time > 0
-                && Number.isFinite(point.price) && point.price > 0
-                && Number.isFinite(point.volume) && point.volume > 0
-                && point.time >= windowStart && point.time <= windowEnd)
-            .sort((left, right) => left.time - right.time || left.price - right.price);
-        const bins = new Map();
+        const points = prepared ? rawPoints :
+            mooncakeBuildMarketHistoryTradeRecords(rawPoints, days, nowSeconds, { ascending: true });
+        const bins = [];
+        let bucket = -Infinity, bin, turnover;
         for (const point of points) {
             const bucketStart = Math.floor(point.time / binSeconds) * binSeconds;
-            const bin = bins.get(bucketStart) || {
-                startTime: Math.max(windowStart, bucketStart),
-                endTime: Math.min(windowEnd, bucketStart + binSeconds),
-                volume: 0,
-                turnover: 0,
-                minPrice: point.price,
-                maxPrice: point.price,
-                periods: 0
-            };
+            if (bucketStart !== bucket) {
+                const startTime = Math.max(windowStart, bucketStart);
+                const endTime = Math.min(windowEnd, bucketStart + binSeconds);
+                bin = { time: (startTime + endTime) / 2, price: 0, volume: 0, startTime, endTime,
+                    minPrice: point.price, maxPrice: point.price, periods: 0 };
+                bins.push(bin);
+                bucket = bucketStart;
+                turnover = 0;
+            }
             bin.volume += point.volume;
-            bin.turnover += point.price * point.volume;
+            turnover += point.price * point.volume;
+            bin.price = turnover / bin.volume;
             bin.minPrice = Math.min(bin.minPrice, point.price);
             bin.maxPrice = Math.max(bin.maxPrice, point.price);
-            bin.periods += 1;
-            bins.set(bucketStart, bin);
+            bin.periods++;
         }
-        return [...bins.values()].map(bin => ({
-            time: (bin.startTime + bin.endTime) / 2,
-            price: bin.volume > 0 ? bin.turnover / bin.volume : 0,
-            volume: bin.volume,
-            startTime: bin.startTime,
-            endTime: bin.endTime,
-            minPrice: bin.minPrice,
-            maxPrice: bin.maxPrice,
-            periods: bin.periods
-        }));
+        return bins;
     }
 
-    function mooncakeBuildMarketHistoryTradeRecords(rawPoints, days, nowSeconds = Math.floor(Date.now() / 1000)) {
+    function mooncakeBuildMarketHistoryTradeRecords(rawPoints, days, nowSeconds = Math.floor(Date.now() / 1000), { prepared = false, ascending = false } = {}) {
+        const compare = (a, b) => b.time - a.time || b.price - a.price;
+        if (prepared) return rawPoints.slice().sort(compare);
         const windowDays = Math.max(1, Math.floor(Number(days) || 1));
         const windowEnd = Math.floor(Number(nowSeconds) || Date.now() / 1000);
         const windowStart = windowEnd - windowDays * 24 * 60 * 60;
@@ -19483,7 +19113,7 @@
                 && Number.isFinite(point.price) && point.price > 0
                 && Number.isFinite(point.volume) && point.volume > 0
                 && point.time >= windowStart && point.time <= windowEnd)
-            .sort((left, right) => right.time - left.time || right.price - left.price);
+            .sort(ascending ? (a, b) => a.time - b.time || a.price - b.price : compare);
     }
 
     function mooncakeBuildMarketHistoryTimelinePointDetail(point) {
@@ -20109,16 +19739,24 @@
         return number.toFixed(number < 1 ? 3 : 2).replace(/\.?0+$/, '') || '0';
     }
 
+    function mooncakeFormatMarketHistoryVolumeRate(rate) {
+        return mooncakeFormatMarketHistoryHourlyVolume(rate?.estimatedHourlyVolume ?? rate?.hourlyVolume);
+    }
+
     function mooncakeBuildMarketHistoryHourlyVolumeTooltip(windows) {
         const rate = windows?.hourlyVolume5d;
-        const formula = isZH
-            ? '截至最新采样的 5 天成交总数量 ÷ 120 小时，单位：个/小时。'
-            : '5 days of volume ending at the latest sample ÷ 120 hours, in items/hour.';
-        const detail = rate?.complete
-            ? (isZH ? `累计成交：${Number(rate.volume).toLocaleString('zh-CN')} 个`
-                : `Total traded: ${Number(rate.volume).toLocaleString('en-US')} items`)
-            : (isZH ? `数据不足（${Number(rate?.coveredHours) || 0}/120 小时），暂不计算。`
-                : `Incomplete history (${Number(rate?.coveredHours) || 0}/120 hours).`);
+        const covered = Number(rate?.coveredHours) || 0;
+        let detail;
+        if (rate?.complete) {
+            detail = isZH ? `近 5 天成交 ${Number(rate.volume).toLocaleString('zh-CN')} 个 ÷ 120 小时。`
+                : `5-day volume of ${Number(rate.volume).toLocaleString('en-US')} items ÷ 120 hours.`;
+        } else if (rate?.estimatedHourlyVolume != null) {
+            detail = isZH ? `估算值（${covered}/120 小时）。按有记录的 ${covered} 小时计算，含零成交小时，缺失时段未计入。`
+                : `Estimate (${covered}/120 hours). Includes hours with zero trades and excludes missing hours.`;
+        } else {
+            detail = isZH ? `数据不足（${covered}/120 小时），暂不计算。`
+                : `Incomplete history (${covered}/120 hours).`;
+        }
         const endTime = Number(rate?.endTime);
         const updated = endTime > 0 && Number.isFinite(endTime)
             ? `<br>${isZH ? '数据截至：' : 'Data as of: '}${new Date(endTime).toLocaleString(isZH ? 'zh-CN' : 'en-US')}`
@@ -20127,7 +19765,7 @@
             : '';
         const scope = isZH ? '统计全市场成交量，不代表个人挂单的成交速度。'
             : 'Market-wide volume; not the fill speed of your own listing.';
-        return `<div style="max-width:280px;line-height:1.6;"><b>${isZH ? '5d 时均量' : '5d avg/h'}</b><br>${detail}${updated}<br>${formula}<br>${scope}</div>`;
+        return `<div style="max-width:280px;line-height:1.6;"><b>${isZH ? '5d 时均量（个/小时）' : '5d avg/h (items/hour)'}</b><br>${detail}${updated}<br>${scope}</div>`;
     }
 
     function mooncakeBuildMarketHistoryOrderValue(sellFirstValue, buyFirstValue, sellFirst) {
@@ -20174,7 +19812,7 @@
                     ${visibleColumns.buySell ? `<td style="padding:${cellPad};text-align:center;color:#90EE90;font-weight:700;font-variant-numeric:tabular-nums;${compactCellStyle}">${mooncakeFormatHistoryPrice(row.buyVolume)}/${mooncakeFormatHistoryPrice(row.sellVolume)}</td>` : ''}
                     ${visibleColumns.range ? `<td class="mooncake-market-history-price-cell" data-mooncake-history-detail-trigger="range" data-mooncake-history-price-window="${days}" style="padding:${cellPad};text-align:center;color:#FFFF00;font-weight:700;font-variant-numeric:tabular-nums;${compactCellStyle}">${mooncakeBuildMarketHistoryOrderValue(`${mooncakeFormatMarketHistoryPrice(row.maxPrice)}/${mooncakeFormatMarketHistoryPrice(row.minPrice)}`, `${mooncakeFormatMarketHistoryPrice(row.minPrice)}/${mooncakeFormatMarketHistoryPrice(row.maxPrice)}`, sellFirst)}</td>` : ''}
                     ${showHourly && visibleColumns.hourly ? `<td class="mooncake-market-history-hourly-cell" data-mooncake-history-detail-trigger="hourly" data-mooncake-history-price-window="${days}" title="${medianTitle}" style="padding:${hourlyCellPad};text-align:center;font-variant-numeric:tabular-nums;${compactCellStyle}">${mooncakeBuildMarketHistoryOrderValue(hourlyRange.sellFirst, hourlyRange.buyFirst, sellFirst)}</td>` : ''}
-                    ${!showHourly && days === MOONCAKE_MARKET_HISTORY_WINDOWS[0] ? `<td rowspan="${MOONCAKE_MARKET_HISTORY_WINDOWS.length}" class="mooncake-market-history-volume-rate" data-mooncake-history-detail-trigger="volume-rate" style="padding:2px 4px;text-align:center;vertical-align:middle;color:#87CEEB;font-weight:800;font-size:${compact ? '12px' : '14px'};font-variant-numeric:tabular-nums;cursor:help;">${mooncakeEscapeHtml(mooncakeFormatMarketHistoryHourlyVolume(windows?.hourlyVolume5d?.hourlyVolume))}</td>` : ''}
+                    ${!showHourly && days === MOONCAKE_MARKET_HISTORY_WINDOWS[0] ? `<td rowspan="${MOONCAKE_MARKET_HISTORY_WINDOWS.length}" class="mooncake-market-history-volume-rate" data-mooncake-history-detail-trigger="volume-rate" style="padding:2px 4px;text-align:center;vertical-align:middle;color:#87CEEB;font-weight:800;font-size:${compact ? '12px' : '14px'};font-variant-numeric:tabular-nums;cursor:help;">${mooncakeEscapeHtml(mooncakeFormatMarketHistoryVolumeRate(windows?.hourlyVolume5d))}</td>` : ''}
                 </tr>
             `;
         }).join('');
@@ -20233,7 +19871,7 @@
                     </table>
                </div>`;
         if (stateText && !showHourly) {
-            return `<div style="display:flex;align-items:center;gap:12px;">${body}<div class="mooncake-market-history-volume-rate" data-mooncake-history-detail-trigger="volume-rate" style="text-align:center;white-space:nowrap;cursor:help;"><div style="color:#AAA;font-size:${tableFontSize};font-weight:700;">${isZH ? '5d 时均量' : '5d avg/h'}</div><div style="color:#87CEEB;font-weight:800;font-size:${compact ? '12px' : '14px'};">${mooncakeEscapeHtml(mooncakeFormatMarketHistoryHourlyVolume(windows?.hourlyVolume5d?.hourlyVolume))}</div></div></div>`;
+            return `<div style="display:flex;align-items:center;gap:12px;">${body}<div class="mooncake-market-history-volume-rate" data-mooncake-history-detail-trigger="volume-rate" style="text-align:center;white-space:nowrap;cursor:help;"><div style="color:#AAA;font-size:${tableFontSize};font-weight:700;">${isZH ? '5d 时均量' : '5d avg/h'}</div><div style="color:#87CEEB;font-weight:800;font-size:${compact ? '12px' : '14px'};">${mooncakeEscapeHtml(mooncakeFormatMarketHistoryVolumeRate(windows?.hourlyVolume5d))}</div></div></div>`;
         }
         return body;
     }
@@ -22124,13 +21762,9 @@
         return mooncakeGetBargainHistoryPrice(itemHrid)?.price || 0;
     }
 
-    function mooncakeGetBargainArtisanMultiplier() {
-        return mooncakeGetArtisanMaterialMultiplier();
-    }
-
     function mooncakeCalculateBargainRecipeCost(recipe, marketData) {
         if (!recipe?.inputs?.length) return null;
-        const artisanMultiplier = recipe.kind === 'action' ? mooncakeGetBargainArtisanMultiplier() : 1;
+        const artisanMultiplier = recipe.kind === 'action' ? mooncakeGetArtisanMaterialMultiplier(recipe.actionHrid) : 1;
         let totalCost = 0;
         for (const input of recipe.inputs) {
             const price = mooncakeResolveBargainMaterialPrice(input.itemHrid, marketData);
@@ -22864,7 +22498,7 @@
         // statistics panel. The status text makes truncation visible.
         const hrids = allHrids.slice(0, 120);
         const targetHourly = targetHourlyM * 1e6;
-        const scanShrineBonus = getPlayerEnhanceParams().guild_shrine_speed_bonus;
+        const scanParams = JSON.stringify(getPlayerEnhanceParams());
         if (body) body.innerHTML = '<div style="padding:18px;text-align:center;color:rgba(230,238,255,.62);">准备计算当前左右一工时...</div>';
 
         try {
@@ -22874,8 +22508,8 @@
             for (let index = 0; index < hrids.length; index++) {
                 if (runSeq !== mooncakeMarketKouKouSeq || !panel.isConnected || abortController.signal.aborted) return;
                 // Only recheck after yielding. Restart before any history requests so
-                // one ranking never mixes rows calculated with two shrine levels.
-                if (index > 0 && index % 3 === 0 && getPlayerEnhanceParams().guild_shrine_speed_bonus !== scanShrineBonus) {
+                // one ranking never mixes rows calculated with different gear.
+                if (index > 0 && index % 3 === 0 && JSON.stringify(getPlayerEnhanceParams()) !== scanParams) {
                     return mooncakeRunMarketKouKou(options);
                 }
                 const itemHrid = hrids[index];
@@ -25058,15 +24692,18 @@
                     key = mooncakeWarehouseIdentityKey(item.itemHrid, item.enhancementLevel);
                 }
             }
-            if (records.has(key)) continue;
-            records.set(key, {
+            // Keep a slot for every action even when two equipment levels
+            // temporarily coincide. Protection and materials still share stacks.
+            const equipment = record.group === 'equipment';
+            const previewKey = equipment
+                ? `equipment:${record.actionKey || (record.actionIndexes?.[0] ?? record.itemHrid)}`
+                : `${record.group}:${key}`;
+            const slot = equipment ? previewKey : key;
+            if (records.has(slot)) continue;
+            records.set(slot, {
                 ...record,
                 key,
-                // Enhancement results change the level/hash, not the card's
-                // identity. Keep the native component (and its menu) mounted.
-                previewKey: record.group === 'equipment'
-                    ? `equipment:${record.actionKey || (record.actionIndexes?.[0] ?? record.itemHrid)}`
-                    : `${record.group}:${key}`,
+                previewKey,
                 enhancementLevel: mooncakeWarehouseNormalizeLevel(item?.enhancementLevel ?? record.enhancementLevel),
                 available: !!item,
                 item: item || {
@@ -27387,6 +27024,12 @@
     }
 
     function mooncakeGetOrderModalEnhancementLevel(modal) {
+        // The editable level can be zero even when the market behind this
+        // listing is showing a higher level. Never read "+5" from a shortcut.
+        const levelInput = modal?.querySelector?.('[class*="MarketplacePanel_inputContainer"] input[type="number"]');
+        if (levelInput && !levelInput.closest('[class*="quantityInputs"], [class*="priceInputs"], [data-mooncake-order-target-hourly]')) {
+            return Math.max(0, Math.min(20, parseInt(levelInput.value, 10) || 0));
+        }
         const levelNode = modal?.querySelector?.('[class*="Item_enhancementLevel"], [class*="enhancementLevel"]');
         const levelText = String(levelNode?.textContent || '');
         const levelMatch = levelText.match(/[+＋]\s*(\d{1,2})/);
@@ -27395,7 +27038,8 @@
         const text = String(modal?.textContent || '').replace(/\s+/g, ' ');
         const labelledMatch = text.match(/(?:强化等级|enhancement\s*level)\s*(\d{1,2})/i);
         if (labelledMatch) return Math.max(0, Math.min(20, parseInt(labelledMatch[1], 10)));
-        const displayMatch = text.match(/[+＋]\s*(\d{1,2})/);
+        const itemText = modal?.querySelector?.('[class*="MarketplacePanel_itemContainer"]')?.textContent;
+        const displayMatch = (itemText ?? (modal?.querySelector?.('[data-mooncake-price-action]') ? '' : text)).match(/[+＋]\s*(\d{1,2})/);
         if (displayMatch) return Math.max(0, Math.min(20, parseInt(displayMatch[1], 10)));
 
         const activeHrid = mooncakeParseItemHridFromPanel();
@@ -27658,7 +27302,7 @@
         return null;
     }
 
-    async function mooncakeSetOrderModalUnitPrice(modal, price) {
+    async function mooncakeSetOrderModalUnitPrice(modal, price, stillCurrent = null) {
         const itemHrid = mooncakeGetOrderModalItemHrid(modal);
         if (!itemHrid) return false;
         const priceBounds = mooncakeGetOrderTargetPriceBounds(itemHrid);
@@ -27667,12 +27311,14 @@
         const enhancementLevel = mooncakeGetOrderModalEnhancementLevel(modal);
         const normalizedPrice = mooncakeSnapMarketPrice(requestedPrice, 'up', enhancementLevel);
         const input = await mooncakeGetEditableOrderModalPriceInput(modal);
+        if (stillCurrent && !stillCurrent()) return false;
         if (!(input instanceof HTMLInputElement) || !Number.isSafeInteger(normalizedPrice) || normalizedPrice < priceBounds.min || normalizedPrice > priceBounds.max) return false;
         if (!mooncakeSetEnhanceRepeatCount(input, normalizedPrice)) return false;
 
         // The current game stores the draft on input, then commits its order
         // price on blur. Wait for React to render the draft before committing.
         await mooncakeWaitForOrderModalFrame();
+        if (stillCurrent && !stillCurrent()) return false;
         const currentInput = mooncakeFindOrderModalPriceInput(modal);
         if (currentInput instanceof HTMLInputElement) {
             currentInput.focus();
@@ -27680,6 +27326,206 @@
         }
         await mooncakeWaitForOrderModalFrame();
         return true;
+    }
+
+    function mooncakeOrderPriceOwner(controls) {
+        const key = mooncakeGetFiberKey(controls);
+        for (let fiber = key && controls[key]; fiber; fiber = fiber.return) {
+            const owner = fiber.stateNode;
+            if (owner?.state?.showPostListing != null && typeof owner.handleSetPriceInput === 'function') return owner;
+        }
+        return null;
+    }
+
+    function mooncakeReadOrderPriceDraft(value) {
+        const decimalComma = (1.1).toLocaleString().includes(',');
+        const text = String(value ?? '').replace(/\s/g, '');
+        const normalized = decimalComma ? text.replace(/\./g, '').replace(',', '.') : text.replace(/,/g, '');
+        const match = normalized.match(/^(\d+\.?\d*|\.\d+)([kmbt]*)$/i);
+        if (!match) return NaN;
+        let price = Number(match[1]);
+        for (const unit of match[2].toLowerCase()) price *= { k: 1e3, m: 1e6, b: 1e9, t: 1e12 }[unit];
+        return Math.round(price);
+    }
+
+    function mooncakeOrderPriceAfterAction(price, action, level, bounds, owner = null) {
+        if (!(price > 0) || !Number.isFinite(price)) return null;
+        const snap = (value, up) => owner?.getBinnedPrice
+            ? owner.getBinnedPrice(value, up, level)
+            : mooncakeSnapMarketPrice(value, up ? 'up' : 'down', level);
+        const min = snap(bounds.min, true);
+        const clamp = value => Math.min(bounds.max, Math.max(min, value));
+        const nearest = value => {
+            const target = clamp(value);
+            const lower = clamp(snap(Math.floor(target), false));
+            const upper = clamp(snap(Math.ceil(target), true));
+            return target - lower <= upper - target ? lower : upper;
+        };
+        // Scale the raw draft first. Rounding before multiplication can move
+        // the result by a whole price band when the input is between ticks.
+        if (action.startsWith('/') || action.startsWith('*')) {
+            const factor = Math.round(Number(action.slice(1)) * 100);
+            if (!(factor > 100 && factor <= 100000)) return null;
+            return nearest(action[0] === '/' ? price * 100 / factor : price * factor / 100);
+        }
+        const steps = Number(action);
+        if (!Number.isInteger(steps) || !steps || Math.abs(steps) > 1000) return null;
+        const direction = Math.sign(steps);
+        let next = nearest(price);
+        for (let i = 0; i < Math.abs(steps); i++) {
+            const previous = next;
+            next = clamp(snap(next + direction, direction > 0));
+            if (next === previous) break;
+        }
+        return next;
+    }
+
+    async function mooncakeAdjustOrderPrice(modal, controls, action) {
+        if (!controls.isConnected || config.features.orderPriceActions === false || !mooncakeIsVisibleElement(modal)) return;
+        const kind = mooncakeGetOrderModalTransactionKind(modal);
+        if (kind !== 'buy-listing' && kind !== 'sell-listing') return;
+        const owner = mooncakeOrderPriceOwner(controls);
+        const state = owner?.state;
+        if (state && (!state.showPostListing || state.isInstantOrder)) return;
+        const item = state?.itemHrid || mooncakeGetOrderModalItemHrid(modal);
+        if (!item) return;
+        const level = Number(state?.enhancementLevelInput ?? mooncakeGetOrderModalEnhancementLevel(modal)) || 0;
+        const input = mooncakeFindOrderModalPriceInput(modal);
+        const price = input ? mooncakeReadOrderPriceDraft(input.value)
+            : Number(state?.priceInput ?? mooncakeReadOrderPriceDraft(mooncakeFindOrderModalPriceDisplay(modal)?.textContent));
+        const bounds = mooncakeGetOrderTargetPriceBounds(item);
+        const vendor = Number(owner?.getVendorPrice?.());
+        if (vendor > 0) bounds.min = Math.max(bounds.min, Math.ceil(vendor));
+        const next = mooncakeOrderPriceAfterAction(price, action, level, bounds, owner);
+        if (!Number.isSafeInteger(next) || next < bounds.min || next > bounds.max) return;
+        if (owner) {
+            // This updates the draft, affordable quantity and validation together.
+            owner.handleSetPriceInput(next);
+        } else {
+            const stillCurrent = () => controls.isConnected && modal.contains(controls) &&
+                mooncakeGetOrderModalTransactionKind(modal) === kind &&
+                mooncakeGetOrderModalItemHrid(modal) === item &&
+                (Number(mooncakeGetOrderModalEnhancementLevel(modal)) || 0) === level;
+            if (!await mooncakeSetOrderModalUnitPrice(modal, next, stillCurrent)) return;
+        }
+        mooncakeScheduleOrderModalEconomics(modal, true);
+    }
+
+    function mooncakeEnsurePriceActionStyle() {
+        if (document.getElementById('mooncake-price-action-style')) return;
+        const style = document.createElement('style');
+        style.id = 'mooncake-price-action-style';
+        style.textContent = `
+            [class*="inputContainer"]:has(> [data-mooncake-price-row]) {
+                width:22rem; max-width:100%; min-width:0; container:mooncake-price / inline-size;
+            }
+            [data-mooncake-price-row] {
+                display:flex; align-items:center; justify-content:center; width:100%; min-width:0;
+                flex-wrap:wrap; gap:.2rem !important;
+            }
+            [data-mooncake-price-row] > [class*="buttonContainer"] {
+                min-width:0; flex-shrink:1 !important;
+            }
+            [data-mooncake-price-row] > [class*="buttonContainer"] button {
+                white-space:nowrap; padding-inline:0 !important;
+            }
+            [data-mooncake-price-row] > [class*="MarketplacePanel_input"] { width:8.2rem !important; min-width:0; }
+            [data-mooncake-price-row] input { box-sizing:border-box; }
+            [data-mooncake-price-row]:not(:has(input)) + [data-mooncake-empty-price-feedback]:not([class*="_error"]):not([class*="_notice"]) {
+                display:none !important;
+            }
+            [data-mooncake-price-row] ~ [data-mooncake-order-economics],
+            [data-mooncake-price-row] ~ [data-mooncake-order-target-hourly] { order:1; }
+            [data-mooncake-price-group] {
+                display:grid; order:2; flex:0 0 100%; min-width:0; gap:.2rem;
+                grid-template-columns:repeat(auto-fit,minmax(min(100%,var(--mooncake-price-width)),1fr));
+            }
+            [data-mooncake-price-group] button[data-mooncake-price-action] {
+                display:flex; align-items:center; justify-content:center; box-sizing:border-box;
+                min-width:0; width:100%; height:var(--button-height-small,1.5rem);
+                padding:0; margin:0; font-variant-numeric:tabular-nums; white-space:nowrap;
+                cursor:pointer; user-select:none; touch-action:manipulation;
+            }
+            [data-mooncake-price-group] button[data-mooncake-price-action]:only-child {
+                max-width:8rem; justify-self:center;
+            }
+            button[data-mooncake-price-action]:not([class*="Button_button"]) {
+                background-color:var(--color-primary,#4559ac); color:var(--color-text-dark-mode,#dfe5fa);
+                border:0; border-radius:var(--radius-sm,4px); font:600 var(--font-size-sm,.85rem) Roboto,sans-serif;
+            }
+            button[data-mooncake-price-action]:not([class*="Button_button"]):hover {
+                background-color:var(--color-primary-hover,#566dc4);
+            }
+            button[data-mooncake-price-action]:focus-visible { outline:2px solid #adc2ff; outline-offset:1px; }
+            @container mooncake-price (max-width:329px) {
+                [data-mooncake-price-group] button[data-mooncake-price-action] { min-height:28px; }
+            }
+            @container mooncake-price (max-width:295px) {
+                [data-mooncake-order-economics] .mooncake-order-economics-metric {
+                    grid-template-columns:auto minmax(0,1fr) !important;
+                }
+                [data-mooncake-order-hourly] { text-align:right; }
+            }
+        `;
+        document.head.appendChild(style);
+    }
+
+    function mooncakeEnsureOrderPriceActions(modal, kind) {
+        const controls = mooncakeFindOrderModalPriceControls(modal);
+        if (!controls) return;
+        const active = config.features.orderPriceActions !== false && (kind === 'buy-listing' || kind === 'sell-listing');
+        controls.toggleAttribute('data-mooncake-price-row', active);
+        // The game reserves a line with a non-breaking space. Reuse only
+        // that blank space, leaving previews, warnings and wait times intact.
+        const feedback = controls.nextElementSibling;
+        if (feedback?.matches('[class*="priceFeedback"]')) {
+            feedback.toggleAttribute('data-mooncake-empty-price-feedback',
+                active && !feedback.childElementCount && !feedback.textContent.trim());
+        }
+        const previous = controls.querySelector(':scope > [data-mooncake-price-group]');
+        if (!active) {
+            previous?.remove();
+            return;
+        }
+        const signature = config.preferences.orderPriceActions;
+        if (previous?.dataset.mooncakePriceSignature === signature) return;
+        mooncakeEnsurePriceActionStyle();
+        const nativeButton = controls.querySelector('[class*="buttonContainer"] button[class*="Button_button"]');
+        const group = document.createElement('span');
+        group.dataset.mooncakePriceGroup = 'sequence';
+        group.dataset.mooncakePriceSignature = signature;
+        const labels = signature.split(',');
+        // Balance the rows (e.g. 4+4 for eight buttons), allowing narrower
+        // containers to wrap further if the labels need it.
+        const longest = Math.max(...labels.map(label => label.length));
+        const rows = Math.ceil(labels.length / (longest > 5 ? 4 : 6));
+        const columns = Math.ceil(labels.length / rows);
+        const minWidth = Math.max(2.6, longest * .55 + .7);
+        group.style.setProperty('--mooncake-price-width', `max(${minWidth}rem, calc(${100 / columns}% - .2rem))`);
+        let pending = Promise.resolve();
+        for (const action of labels) {
+            const button = document.createElement('button');
+            button.type = 'button';
+            if (nativeButton) button.className = nativeButton.className;
+            button.dataset.mooncakePriceAction = action;
+            button.textContent = action;
+            button.title = /^[*/]/.test(action) ? (isZH ? '当前单价 ' : 'Current price ') + action :
+                (isZH ? '单价 ' + action + ' 档' : 'Price ' + action + ' ticks');
+            button.setAttribute('aria-label', button.title);
+            // Keep the uncommitted text through click, even on touch devices.
+            button.addEventListener('pointerdown', event => {
+                if (controls.contains(document.activeElement)) event.preventDefault();
+            });
+            button.addEventListener('click', event => {
+                event.preventDefault();
+                event.stopPropagation();
+                pending = pending.then(() => button.isConnected && mooncakeAdjustOrderPrice(modal, controls, action))
+                    .catch(error => console.warn('[MoonCake] Price adjustment failed', error));
+            });
+            group.appendChild(button);
+        }
+        if (previous) previous.replaceWith(group);
+        else controls.appendChild(group);
     }
 
     async function mooncakeFillOrderModalTargetHourlyPrice(modal, row) {
@@ -27959,12 +27805,14 @@
             return;
         }
         if (!mooncakeIsCreateOrderModal(modal)) {
+            mooncakeEnsureOrderPriceActions(modal, null);
             mooncakeRemoveOrderModalEconomicsRows(modal);
             mooncakeRemoveDungeonTokenListingGuide(modal);
             return;
         }
         mooncakeEnsureDungeonTokenListingGuide(modal);
         const transactionKind = mooncakeGetOrderModalTransactionKind(modal);
+        mooncakeEnsureOrderPriceActions(modal, transactionKind);
         const orderType = mooncakeGetOrderModalType(modal);
         const itemHrid = mooncakeGetOrderModalItemHrid(modal);
         const enhancementLevel = mooncakeGetOrderModalEnhancementLevel(modal);
@@ -28213,15 +28061,17 @@
             mooncakeObserveOrderModal(modal);
         }
         if (!mooncakeIsCreateOrderModal(modal)) {
+            mooncakeEnsureOrderPriceActions(modal, null);
             mooncakeRemoveOrderModalEconomicsRows(modal);
             mooncakeRemoveDungeonTokenListingGuide(modal);
             return;
         }
         mooncakeEnsureDungeonTokenListingGuide(modal);
+        const transactionKind = mooncakeGetOrderModalTransactionKind(modal);
+        mooncakeEnsureOrderPriceActions(modal, transactionKind);
         const itemHrid = mooncakeGetOrderModalItemHrid(modal);
         const enhancementLevel = mooncakeGetOrderModalEnhancementLevel(modal);
         const orderType = mooncakeGetOrderModalType(modal);
-        const transactionKind = mooncakeGetOrderModalTransactionKind(modal);
         if (!mooncakeIsEnhanceableItem(itemHrid) || !(enhancementLevel > 0)) {
             mooncakeRemoveOrderModalEconomicsRows(modal);
             return;
@@ -28648,12 +28498,9 @@
         return relation || null;
     }
 
-    function mooncakeGetRefinementShardQuantity(rawCount) {
+    function mooncakeGetRefinementShardQuantity(rawCount, actionHrid) {
         const count = Math.max(0, Number(rawCount) || 0);
-        if (!count) return 0;
-        const concentrationBonus = Math.max(0, Number(getDrinkConcentrationBonus()) || 0);
-        const artisanBuff = 0.1 * (1 + concentrationBonus / 100);
-        return count * Math.max(0, 1 - artisanBuff);
+        return count * mooncakeGetArtisanMaterialMultiplier(actionHrid);
     }
 
     function mooncakeGetRefinementRelationsForShard(shardHrid) {
@@ -28665,7 +28512,7 @@
                 return {
                     ...relation,
                     rawCount: shardInput?.rawCount || 0,
-                    shardCount: mooncakeGetRefinementShardQuantity(shardInput?.rawCount || 0) / relation.outputCount
+                    shardCount: mooncakeGetRefinementShardQuantity(shardInput?.rawCount || 0, relation.actionHrid) / relation.outputCount
                 };
             })
             .filter(item => item.rawCount > 0);
@@ -32080,13 +31927,14 @@
         return 0;
     }
 
-    function mooncakeGetEnhanceProtectionHrid(panel, baseHrid = null) {
+    function mooncakeGetEnhanceProtectionHrid(panel, baseHrid = null, includeSynthesis = false) {
         const protSlot = mooncakeGetEnhanceProtectionSlot(panel);
         const itemId = mooncakeGetItemIdFromSlot(protSlot);
         const hrid = mooncakeNormalizeItemIdToHrid(itemId);
         if (!mooncakeGetItemDetailOfHrid(hrid)) return null;
         const selectedBaseHrid = baseHrid || mooncakeGetEnhanceBaseItemHrid(panel);
         if (!selectedBaseHrid) return null;
+        if (includeSynthesis && hrid === MOONCAKE_PHILOSOPHERS_MIRROR_HRID) return hrid;
         const allowed = new Set((getProtectionItems(selectedBaseHrid) || []).filter(Boolean));
         return allowed.has(hrid) ? hrid : null;
     }
@@ -32479,6 +32327,18 @@
 
     function mooncakeGetEnhanceExpectedUse(itemHrid, targetLevel, protectLevel, protHrid, startLevel = 0) {
         if (!itemHrid || !Number.isFinite(targetLevel) || targetLevel <= 0) return null;
+        if (protHrid === '/items/philosophers_mirror') {
+            if (startLevel < 2 || startLevel >= targetLevel || targetLevel > 20) return null;
+            // Each guaranteed step consumes one mirror. Blessed tea can
+            // skip the next level, but Conservation cannot save a mirror.
+            const params = getPlayerEnhanceParams();
+            const leap = params.tea_blessed ? 0.01 * (1 + (params.drink_concentration_bonus || 0) / 100) : 0;
+            let actions = 0, next = 0;
+            for (let level = targetLevel - 1; level >= startLevel; level--) {
+                [actions, next] = [1 + (1 - leap) * actions + leap * next, actions];
+            }
+            return { actions, expectedProtectQty: actions };
+        }
 
         let sim = null;
         try {
@@ -32490,7 +32350,7 @@
         if (!sim || !Number.isFinite(sim.actions) || sim.actions <= 0) return null;
 
         const expectedProtectQty = protHrid && Number(protectLevel) < Number(targetLevel)
-            ? (Number(sim.protectCount) || 0)
+            ? mooncakeProtectionConsumption(sim.protectCount, protHrid)
             : 0;
         return { actions: Number(sim.actions) || 0, expectedProtectQty };
     }
@@ -32578,6 +32438,7 @@
                     start,
                     Number(costContext.perActionCost),
                     Number(costContext.secondsPerAction),
+                    Number(costContext.conservation) || 0,
                     baseItemCost,
                     protectionCandidate?.hrid || '',
                     protectionPrice
@@ -32639,7 +32500,7 @@
         for (const profile of simulationProfiles) {
             const protectAt = Number(profile.protectAt);
             const expectedActions = Number(profile.expectedActions);
-            const expectedProtects = Number(profile.expectedProtects) || 0;
+            const expectedProtects = mooncakeProtectionConsumption(profile.expectedProtects, protectionCandidate?.hrid, costContext.conservation);
             if (expectedProtects > 1e-9 && !(protectionPrice > 0)) continue;
 
             const totalTimeHours = Number(costContext.secondsPerAction) * expectedActions / 3600;
@@ -35306,6 +35167,12 @@
         const itemElements = [...requirementsRoot.querySelectorAll(':scope > [class*="Item_itemContainer"]')];
         const countElements = [...requirementsRoot.querySelectorAll(':scope > [class*="SkillActionDetail_inputCount"]')];
         if (!itemElements.length || itemElements.length !== countElements.length) return null;
+        // Mirror synthesis changes its input level after each success. Only
+        // the currently displayed copy is certain, so never multiply it by
+        // the number of attempts or substitute a +0 copy in the cart.
+        const mirror = mooncakeEnhanceCurrentPlanState.key?.split('|')[3] === MOONCAKE_PHILOSOPHERS_MIRROR_HRID;
+        const baseLevel = mirror ? mooncakeGetEnhanceBaseItemLevel(panel, true) : 0;
+        if (mirror && baseLevel < 2) return null;
 
         return itemElements.map((itemElement, index) => {
             const itemHrid = mooncakeGetItemHridFromContainer(itemElement);
@@ -35315,9 +35182,9 @@
             if (!itemHrid || !(perAction > 0) || !(numericPlanCount > 0)) return null;
             return {
                 itemHrid,
-                enhancementLevel: 0,
+                enhancementLevel: mirror ? baseLevel - 1 : 0,
                 name: getItemName(itemHrid) || itemHrid,
-                quantity: Math.ceil(perAction * numericPlanCount - 1e-9),
+                quantity: mirror ? 1 : Math.ceil(perAction * numericPlanCount - 1e-9),
                 inventoryCount: displayedCounts.length >= 2 ? displayedCounts[0] : null
             };
         }).filter(Boolean);
@@ -35629,7 +35496,7 @@
         }
         const result = shopping.addToCart(rows.map(entry => ({
             itemHrid: entry.itemHrid,
-            enhancementLevel: 0,
+            enhancementLevel: entry.enhancementLevel || 0,
             name: entry.name,
             quantity: entry.quantity,
             source: 'mooncake-enhancing'
@@ -36980,14 +36847,15 @@
     function mooncakeGetEnhanceMarketPlanLevels(itemHrid, startLevel, marketData) {
         const levels = marketData?.marketData?.[itemHrid];
         if (!levels || typeof levels !== 'object') return [];
-        const persistentCache = mooncakeReadMarketHistoryCache();
+        let persistentCache;
+        const readPersistentCache = () => persistentCache ??= mooncakeReadMarketHistoryCache();
         return Object.entries(levels)
             .map(([rawLevel, quote]) => {
                 const level = Number.parseInt(rawLevel, 10);
                 const liveAsk = Number(quote?.a) > 0 ? Number(quote.a) : 0;
                 const liveBid = Number(quote?.b) > 0 ? Number(quote.b) : 0;
                 const history = Number.isFinite(level)
-                    ? mooncakeGetCachedMarketHistory(itemHrid, level, () => persistentCache)
+                    ? mooncakeGetCachedMarketHistory(itemHrid, level, readPersistentCache)
                     : null;
                 const historyAvg7d = Number(history?.[7]?.avgPrice) > 0 ? Number(history[7].avgPrice) : 0;
                 return {
@@ -38060,6 +37928,7 @@
         const existingBox = existingBoxes.length === 1 ? existingBoxes[0] : null;
         const panel = mooncakeFindEnhancingPanel();
         if (!panel) {
+            if (mooncakeGearState.form) mooncakeSyncLoadoutForm(null);
             mooncakeEnhancePricingItemHrid = '';
             if (mooncakeEnhanceCurrentPlanViewActive) mooncakeResetCurrentEnhancePlanState();
             mooncakeEnhanceCurrentPlanViewActive = false;
@@ -38078,6 +37947,7 @@
         if (!skipCostButtons) ensureMooncakeEnhanceCostMarketButtons(panel);
 
         const isCurrentAction = mooncakeIsEnhanceCurrentActionTab(panel);
+        mooncakeSyncLoadoutForm(panel, isCurrentAction);
         if (isCurrentAction && !mooncakeEnhanceCurrentPlanViewActive) {
             mooncakeResetCurrentEnhancePlanState();
         } else if (!isCurrentAction && mooncakeEnhanceCurrentPlanViewActive) {
@@ -38095,12 +37965,13 @@
         }
 
         const namedCurrentProtection = isCurrentAction && !!panel.querySelector('[class*="SkillActionDetail_protectionItemInputContainer"]');
-        const domProtHrid = mooncakeGetEnhanceProtectionHrid(panel, baseHrid);
+        const domProtHrid = mooncakeGetEnhanceProtectionHrid(panel, baseHrid, true);
         const selectedProtHrid = domProtHrid ||
             (isCurrentAction && !namedCurrentProtection && snapshotFresh ? mooncakeEnhanceSnapshot.protectionItemHrid : null) ||
             null;
         const baseStartLevel = mooncakeGetEnhanceBaseItemLevel(panel, isCurrentAction);
-        const listedProtectionCandidates = mooncakeGetNearLowestAskProtectionCandidates(baseHrid);
+        const mirrorSelected = selectedProtHrid === MOONCAKE_PHILOSOPHERS_MIRROR_HRID;
+        const listedProtectionCandidates = mirrorSelected ? [] : mooncakeGetNearLowestAskProtectionCandidates(baseHrid);
         // Keep the selected material for the expectation calculation, but use
         // nearby lowest sell listings for the market purchase shortcuts.
         const protHrid = selectedProtHrid || listedProtectionCandidates[0]?.hrid || null;
@@ -38108,8 +37979,8 @@
         if (selectedProtHrid && !protectionCandidates.some(candidate => candidate.hrid === selectedProtHrid)) {
             protectionCandidates.unshift({
                 hrid: selectedProtHrid,
-                ask: 0,
-                bid: 0,
+                ask: mirrorSelected ? mooncakeGetMarketAskPrice(selectedProtHrid, getMarketData()) : 0,
+                bid: mirrorSelected ? mooncakeGetMarketBidPrice(selectedProtHrid, getMarketData()) : 0,
                 priceDeltaRatio: 0,
                 selectedWithoutListing: true
             });
@@ -38134,7 +38005,7 @@
 
         const protectLevel = mooncakeGetEnhanceProtectLevel(panel, targetLevel, isCurrentAction, protHrid);
         const targetForRoute = Number(targetLevel);
-        const routeRecommendation = Number.isInteger(targetForRoute) && targetForRoute > baseStartLevel
+        const routeRecommendation = !mirrorSelected && Number.isInteger(targetForRoute) && targetForRoute > baseStartLevel
             ? mooncakeResolveCurrentEnhancementRoute(baseHrid, targetForRoute)
             : null;
         const expectedUse = mooncakeGetEnhanceExpectedUse(baseHrid, targetLevel, protectLevel, protHrid, baseStartLevel);
@@ -38194,12 +38065,17 @@
         if (!mountedBox) removeMooncakeEnhanceProtectionBuyBox();
         const box = mountedBox || mooncakeCreateEnhanceProtectionBuyBox();
 
-        // A Philosopher's Mirror is a separate synthesis route, not a normal
-        // protection material. Present it beside the normal-material helper
-        // rather than inserting an invalid item into the native picker.
+        // Only show a route suggestion alongside ordinary protection.
         box.querySelector(':scope > [data-mooncake-enhancement-route-notice]')?.remove();
         const routeNotice = mooncakeBuildEnhancementRouteNotice(routeRecommendation);
-        if (routeNotice) box.prepend(routeNotice);
+        if (mirrorSelected) {
+            const note = document.createElement('div');
+            note.setAttribute('data-mooncake-enhancement-route-notice', '1');
+            note.style.cssText = 'font-size:11px;color:#b8c7e6';
+            note.textContent = isZH ? '每次消耗 1 面贤者之镜，底子只统计当前一步' :
+                'One mirror per attempt. Only the current step’s base item is listed.';
+            box.prepend(note);
+        } else if (routeNotice) box.prepend(routeNotice);
 
         mooncakeMountCurrentEnhancePlanControls({
             panel,
@@ -38526,6 +38402,10 @@
         };
         document.addEventListener('click', (event) => {
             if (isProtectionRefreshInternalTarget(event.target)) return;
+            if (event.target?.closest?.('[role="option"]') && mooncakeHasLiveEnhancePanel()) {
+                scheduleProtectionRefreshBurst();
+                return;
+            }
             if (event.target?.closest?.('[class*="EnhancingPanel"], [class*="ItemSelector"]')) {
                 scheduleProtectionRefreshBurst();
             }
@@ -39234,8 +39114,8 @@
                     const enhancementCosts = getEnhancementCosts(itemHrid);
                     const protectionItems = getProtectionItems(itemHrid);
                     const recipe = getCraftingRecipe(itemHrid);
-                    const formatCostQuote = value => Number(value) > 0
-                        ? formatNumberWithStyle(value)
+                    const formatCostQuote = (value, formatter = formatNumberWithStyle) => Number(value) > 0
+                        ? formatter(value)
                         : (isZH ? '缺价' : 'No quote');
 
                     // 计算最低保护价格
@@ -39325,52 +39205,20 @@
                     if (recipe && recipe.inputs && recipe.inputs.length > 0) {
                         const recipeMaterialMultiplier = mooncakeGetRecipeMaterialMultiplier(
                             itemHrid,
-                            craftingCostContext.artisanMultiplier
+                            craftingCostContext.artisanMultiplier,
+                            recipe.actionHrid
                         );
                         craftingCostsRows = recipe.inputs.map((input, index) => {
                             const itemName = getItemName(input.itemHrid);
                             const isFixedUpgradeItem = input.isFixedUpgradeItem === true;
-                            const charmUpgradeCost = mooncakeResolveCharmUpgradeInputCost(
-                                itemHrid,
-                                input,
-                                marketData,
-                                new Set([itemHrid]),
-                                craftingCostContext
+                            const quote = mooncakeResolveRecipeInput(
+                                itemHrid, input, marketData, new Set([itemHrid]), craftingCostContext
                             );
-                            const marketPrice = charmUpgradeCost
-                                ? (Number(charmUpgradeCost.marketAsk) || 0)
-                                : mooncakeResolveCraftingContextMarketPrice(
-                                    craftingCostContext,
-                                    input.itemHrid,
-                                    marketData
-                                );
-                            const needsCraftComparison = !charmUpgradeCost &&
-                                (itemHrid.includes('_refined') || !(marketPrice > 0));
-                            const craftingCost = charmUpgradeCost
-                                ? charmUpgradeCost.craftingCost
-                                : (needsCraftComparison
-                                    ? getCraftingCost(input.itemHrid, marketData, new Set([itemHrid]), craftingCostContext)
-                                    : 0);
-
-                            let finalPrice = marketPrice;
-                            let usesCraftedInput = false;
-                            const usesMarketIntermediate = charmUpgradeCost?.source === 'market';
-                            const usesMarketBaseCharm = charmUpgradeCost?.source === 'marketBase';
-                            const usesCheapMarketIntermediate = charmUpgradeCost?.isCheapMarketPurchase === true;
-
-                            if (charmUpgradeCost) {
-                                finalPrice = charmUpgradeCost.price;
-                                usesCraftedInput = charmUpgradeCost.source === 'craft';
-                            } else if (itemHrid.includes('_refined')) {
-                                finalPrice = mooncakeChooseLowerPositiveCost(marketPrice, craftingCost);
-                                if (craftingCost > 0 && finalPrice === craftingCost &&
-                                    (!(marketPrice > 0) || craftingCost < marketPrice)) {
-                                    usesCraftedInput = true;
-                                }
-                            } else if (!(marketPrice > 0)) {
-                                finalPrice = craftingCost;
-                                if (craftingCost > 0) usesCraftedInput = true;
-                            }
+                            const finalPrice = quote.price;
+                            const usesCraftedInput = quote.source === 'craft';
+                            const usesMarketIntermediate = quote.source === 'market';
+                            const usesMarketBaseCharm = quote.source === 'marketBase';
+                            const usesCheapMarketIntermediate = quote.isCheapMarketPurchase === true;
                             const hasFinalPrice = Number(finalPrice) > 0;
 
                             // 计算实际使用数量（考虑工匠茶加成）
@@ -39380,29 +39228,34 @@
                             const sourceColor = usesMarketIntermediate ? '#fbbf24'
                                 : (usesMarketBaseCharm ? '#93c5fd'
                                     : (usesCraftedInput ? '#34d399' : 'var(--color-space-200)'));
-                            const sourceHint = !hasFinalPrice
-                                ? (isZH ? '缺价' : 'No quote')
-                                : (usesCheapMarketIntermediate
-                                ? (isZH ? '低价购买' : 'Buy low')
-                                : (usesMarketIntermediate
-                                    ? (isZH ? '固定件购买' : 'Buy fixed item')
-                                    : (usesMarketBaseCharm
-                                        ? (isZH ? '市场底材' : 'Market base')
-                                        : (usesCraftedInput ? (isZH ? '需自制' : 'Craft it') : ''))));
-                            const sourceTitle = !hasFinalPrice
-                                ? (isZH ? '当前自制报价策略下无可用报价，未计入自制白板成本' : 'No quote is available under the current craft policy; excluded from the self-crafted base cost.')
-                                : (usesCheapMarketIntermediate
-                                ? (isZH ? '已选市场报价低于自制成本：这一件固定升级材料已计为市场购买' : 'The selected market quote is lower than craft cost for this fixed upgrade item.')
-                                : (usesMarketBaseCharm
-                                    ? (isZH ? '此护符没有制作配方，按已选市场报价作为必要市场底材计入' : 'This charm has no recipe and uses the selected market quote as a required market base.')
-                                    : (usesCraftedInput
-                                        ? (isZH ? '此项按自制成本计算，需要自行制作' : 'This input is priced as self-crafted.')
-                                        : '')));
+                            let sourceHint = '', sourceTitle = '';
+                            if (!hasFinalPrice) {
+                                sourceHint = isZH ? '缺价' : 'No quote';
+                                sourceTitle = isZH ? '缺少此项报价，整条自制路线不可用' : 'This missing quote rules out self-crafting.';
+                            } else if (quote.productSource) {
+                                const side = mooncakeGetBaseItemCostPriceSourceLabel(quote.productSource);
+                                sourceHint = usesCraftedInput
+                                    ? (isZH ? '普通件自制' : 'Craft base')
+                                    : (isZH ? '现成' + side : 'Ready-made ' + side);
+                                sourceTitle = side + ' ' + formatCostQuote(quote.marketPrice, mooncakeFormatMarketPrice) +
+                                    (isZH ? ' · 自制 ' : ' · Craft ') + formatCostQuote(quote.craftingCost, mooncakeFormatMarketPrice);
+                            } else if (usesCheapMarketIntermediate) {
+                                sourceHint = isZH ? '低价购买' : 'Buy low';
+                                sourceTitle = isZH ? '市场价低于自制成本，此固定升级件按购买计入' : 'This fixed item costs less to buy than to craft.';
+                            } else if (usesMarketIntermediate) {
+                                sourceHint = isZH ? '固定件购买' : 'Buy fixed item';
+                            } else if (usesMarketBaseCharm) {
+                                sourceHint = isZH ? '市场底材' : 'Market base';
+                                sourceTitle = isZH ? '此护符没有制作配方，按所选市场价计入' : 'This charm has no recipe and uses the selected market quote.';
+                            } else if (usesCraftedInput) {
+                                sourceHint = isZH ? '需自制' : 'Craft it';
+                                sourceTitle = isZH ? '此项按自制成本计算，需要自行制作' : 'This input is priced as self-crafted.';
+                            }
                             return `
                                 <div style="display: grid; grid-template-columns: 1fr 60px 80px; gap: 8px; padding: 6px 0; ${index < recipe.inputs.length - 1 ? 'border-bottom: 1px solid rgba(255,255,255,0.05);' : ''}">
-                                    <div style="color: var(--color-disabled); font-size: 12px; text-align: left;" ${sourceTitle ? `title="${sourceTitle}"` : ''}>
-                                        <div style="color: ${hasFinalPrice ? 'inherit' : '#f87171'};">${itemName}</div>
-                                        ${sourceHint ? `<div style="color: ${hasFinalPrice ? sourceColor : '#f87171'}; font-size: 10px; font-weight: bold; margin-top: 2px;">${sourceHint}</div>` : ''}
+                                    <div style="color: var(--color-disabled); font-size: 12px; text-align: left;" ${sourceTitle ? `title="${mooncakeEscapeHtml(sourceTitle)}"` : ''}>
+                                        <div style="color: ${hasFinalPrice ? 'inherit' : '#f87171'};">${mooncakeEscapeHtml(itemName)}</div>
+                                        ${sourceHint ? `<div style="color: ${hasFinalPrice ? sourceColor : '#f87171'}; font-size: 10px; font-weight: bold; margin-top: 2px;">${mooncakeEscapeHtml(sourceHint)}</div>` : ''}
                                     </div>
                                     <span style="color: var(--color-space-200); font-size: 12px; text-align: center;">${adjustedCount.toFixed(2)}</span>
                                     <span style="color: ${hasFinalPrice ? sourceColor : '#f87171'}; font-size: 12px; text-align: right; font-weight: bold;">${formatCostQuote(finalPrice)}</span>
@@ -41703,11 +41556,8 @@
     function getItemName(itemHrid) {
         if (!itemHrid) return '';
         try {
-            if (ZHItemNames[itemHrid]) return ZHItemNames[itemHrid];
-            if (itemDetailMap && itemDetailMap[itemHrid]) {
-                return itemDetailMap[itemHrid].name || itemHrid;
-            }
-            return itemHrid.split('/').pop();
+            if (isZH && ZHItemNames[itemHrid]) return ZHItemNames[itemHrid];
+            return mooncakeEnsureItemDetailMap()?.[itemHrid]?.name || itemHrid.split('/').pop();
         } catch (err) {
             console.error('[Better Loot Tracker] 获取物品名称时出错:', itemHrid, err);
             return itemHrid || 'Unknown';
@@ -43145,6 +42995,11 @@
             processMetric(bestBidCell, 'buy', enhancementLevel);
         };
 
+        mooncakeScheduleSummaryRows(table, itemHrid, rows, processSummaryRow, renderGeneration);
+    }
+
+    // Keep both layouts on the same two-row, 8 ms frame budget.
+    function mooncakeScheduleSummaryRows(table, itemHrid, rows, processSummaryRow, renderGeneration) {
         let rowIndex = 0;
         const processSummaryBatch = () => {
             if (renderGeneration !== _summaryRenderGeneration || !table.isConnected ||
@@ -43159,13 +43014,13 @@
             if (rowIndex < rows.length) requestAnimationFrame(processSummaryBatch);
         };
 
-        const targetLevels = rows.map(row => {
+        const prewarmLevels = new Set();
+        for (const row of rows) {
             const match = row.querySelector('td')?.textContent?.match(/\+(\d+)/);
-            return match ? parseInt(match[1], 10) : 0;
-        });
-        const prewarmLevels = new Set(targetLevels.filter(level => level > 0));
-        if ([...prewarmLevels].some(level => level >= MOONCAKE_MIRROR_OUTPUT_MIN_LEVEL)) {
-            const maxLevel = Math.max(...prewarmLevels);
+            if (Number(match?.[1]) > 0) prewarmLevels.add(Number(match[1]));
+        }
+        const maxLevel = Math.max(...prewarmLevels);
+        if (maxLevel >= MOONCAKE_MIRROR_OUTPUT_MIN_LEVEL) {
             for (let level = 1; level <= maxLevel; level++) prewarmLevels.add(level);
         }
         const prewarmItemHrids = [itemHrid];
@@ -43209,28 +43064,10 @@
         }
         mooncakeApplyMarketplaceResponsiveTableLayout({ itemSummaryTable });
 
-        // 互斥检查：如果 OrderBook 函数已经处理过这个表格，跳过
-        const thead = itemSummaryTable.querySelector('thead');
-        if (thead) {
-            const headerRow = thead.querySelector('tr');
-            if (headerRow && headerRow.querySelector('.order-book-hourly-wage-header')) {
-                return;
-            }
-        }
-
-        // 获取表格元素
         const table = itemSummaryTable;
-
+        const headerRow = table.querySelector('thead')?.querySelector('tr');
         const tbody = table.querySelector('tbody');
-        if (!thead || !tbody) {
-            return;
-        }
-
-        // 获取表头行
-        const headerRow = thead.querySelector('tr');
-        if (!headerRow) {
-            return;
-        }
+        if (!tbody || !headerRow || headerRow.querySelector('.order-book-hourly-wage-header')) return;
 
         const marketData = getMarketData();
 
@@ -43378,56 +43215,7 @@
             }
         };
 
-        // 首次打开汇总表时，各等级会触发大量强化模拟。每帧只处理少量行，
-        // 并在表格重新刷新后取消旧批次，避免单个 80ms+ 的主线程任务。
-        let rowIndex = 0;
-        const processSummaryBatch = () => {
-            if (renderGeneration !== _summaryRenderGeneration || !itemSummaryTable.isConnected ||
-                mooncakeGetMarketplaceSummaryItemHrid(itemSummaryTable) !== itemHrid) return;
-            const startedAt = performance.now();
-            let processed = 0;
-            while (rowIndex < rows.length && processed < 2) {
-                processSummaryRow(rows[rowIndex]);
-                rowIndex++;
-                processed++;
-                if (performance.now() - startedAt >= 8) break;
-            }
-            if (rowIndex < rows.length) requestAnimationFrame(processSummaryBatch);
-        };
-        const targetLevels = Array.from(rows, row => {
-            const match = row.querySelector('td')?.textContent?.match(/\+(\d+)/);
-            return match ? parseInt(match[1], 10) : 0;
-        });
-        const prewarmLevels = new Set(targetLevels.filter(level => level > 0));
-        if ([...prewarmLevels].some(level => level >= MOONCAKE_MIRROR_OUTPUT_MIN_LEVEL)) {
-            const maxLevel = Math.max(...prewarmLevels);
-            for (let level = 1; level <= maxLevel; level++) prewarmLevels.add(level);
-        }
-        const prewarmItemHrids = [itemHrid];
-        if (String(itemHrid || '').endsWith('_refined')) {
-            const relation = mooncakeGetRefinementActionForItem(itemHrid);
-            if (relation?.refinedHrid === itemHrid && relation.baseHrid) prewarmItemHrids.push(relation.baseHrid);
-        }
-        Promise.all([...new Set(prewarmItemHrids)].map(hrid =>
-            prewarmEnhancelateLevels(hrid, [...prewarmLevels], { includeExact: true })
-        ))
-            .catch(() => false)
-            .then(() => {
-                if (!itemSummaryTable.isConnected) return;
-                if (renderGeneration === _summaryRenderGeneration) {
-                    processSummaryBatch();
-                    return;
-                }
-
-                // A live quote update can supersede this render while the
-                // worker is busy. Its finished cache is still valuable: wake
-                // the latest pass for the same item instead of silently
-                // abandoning it and leaving placeholders forever.
-                const currentItemHrid = mooncakeGetMarketplaceSummaryItemHrid(itemSummaryTable);
-                if (currentItemHrid === itemHrid && mooncakeIsVisibleElement(itemSummaryTable)) {
-                    scheduleMarketplaceSummaryHourlyWageRefresh({ force: true });
-                }
-        });
+        mooncakeScheduleSummaryRows(table, itemHrid, rows, processSummaryRow, renderGeneration);
     }
 
     function mooncakeShouldIgnoreMarketplaceClick(event) {
@@ -43639,7 +43427,6 @@
         hookMooncakeLootItemClicks();
         startMooncakeInventoryWarehouse();
         hookMooncakeProtectionAssistant();
-        hookMooncakeAntiSuicideSystem();
         mooncakeStartLazyEnhancement();
         mooncakeStartActionQueueQuickOrder();
         mooncakeStartEnhancementStopReminder();
@@ -43733,6 +43520,7 @@
             case 'market-listing-age': return mooncakeIsMarketListingAgeEnabled();
             case 'market-listing-age-upload': return mooncakeIsMarketListingAgeUploadEnabled();
             case 'dungeon-token-listing-guide': return mooncakeIsDungeonTokenListingGuideEnabled();
+            case 'order-price-actions': return config.features.orderPriceActions !== false;
             case 'my-listings-management': return mooncakeIsMyListingsManagementEnabled();
             case 'my-listings-target-filter': return mooncakeIsMyListingsTargetFilterEnabled();
             case 'my-listings-target-hourly-independent': return mooncakeIsMyListingsTargetHourlyIndependent();
@@ -43741,8 +43529,6 @@
             case 'chat-labor': return isChatLaborEnabled();
             case 'chat-emphasis': return isChatLaborEmphasisEnabled();
             case 'protection-assistant': return mooncakeIsProtectionAssistantEnabled();
-            case 'anti-suicide-enhancement': return mooncakeIsAntiSuicideEnhancementEnabled();
-            case 'anti-suicide-alchemy': return mooncakeIsAntiSuicideAlchemyEnabled();
             case 'inventory-warehouse': return mooncakeIsEnhancementInventoryWarehouseEnabled();
             case 'lazy-enhancement': return mooncakeIsLazyEnhancementEnabled();
             case 'action-queue-quick-order': return mooncakeIsActionQueueQuickOrderEnabled();
@@ -43762,6 +43548,11 @@
             case 'market-listing-age': mooncakeSetMarketListingAgeEnabled(enabled); break;
             case 'market-listing-age-upload': mooncakeSetMarketListingAgeUploadEnabled(enabled); break;
             case 'dungeon-token-listing-guide': mooncakeSetDungeonTokenListingGuideEnabled(enabled); break;
+            case 'order-price-actions':
+                config.features.orderPriceActions = !!enabled;
+                saveConfig();
+                mooncakeScheduleOrderModalScan();
+                break;
             case 'my-listings-management': mooncakeSetMyListingsManagementEnabled(enabled); break;
             case 'my-listings-target-filter': mooncakeSetMyListingsTargetFilterEnabled(enabled); break;
             case 'my-listings-target-hourly-independent': mooncakeSetMyListingsTargetHourlyIndependent(enabled); break;
@@ -43770,8 +43561,6 @@
             case 'chat-labor': setChatLaborEnabled(enabled); break;
             case 'chat-emphasis': setChatLaborEmphasisEnabled(enabled); break;
             case 'protection-assistant': mooncakeSetProtectionAssistantEnabled(enabled); break;
-            case 'anti-suicide-enhancement': mooncakeSetAntiSuicideEnhancementEnabled(enabled); break;
-            case 'anti-suicide-alchemy': mooncakeSetAntiSuicideAlchemyEnabled(enabled); break;
             case 'inventory-warehouse': mooncakeSetEnhancementInventoryWarehouseEnabled(enabled); break;
             case 'lazy-enhancement': mooncakeSetLazyEnhancementEnabled(enabled); break;
             case 'action-queue-quick-order': mooncakeSetActionQueueQuickOrderEnabled(enabled); break;
@@ -43867,6 +43656,26 @@
         delete virtualDefaults.guild_shrine_speed_level;
         const validateVirtual = (values, path) => {
             mooncakeValidateSettingsShape(values, virtualDefaults, path);
+            for (const key of ['glove_hrid', 'belt_hrid']) {
+                const hrid = values[key];
+                if (hrid !== undefined && !(key === 'belt_hrid' && hrid === '') && !/^\/items\/[a-z0-9_]+$/.test(hrid)) {
+                    throw mooncakeSettingsBackupError(`${path}.${key}`);
+                }
+            }
+            for (const key of ['glove_level', 'belt_level']) {
+                const level = values[key];
+                if (level !== undefined && (!Number.isInteger(level) || level < (key === 'glove_level' ? -1 : 0) || level > 20)) {
+                    throw mooncakeSettingsBackupError(`${path}.${key}`);
+                }
+            }
+            // Backups may be imported before the game catalog has loaded.
+            const stones = values.talismans || [];
+            if (stones.length > 3 || stones.some(lines => !Array.isArray(lines) || lines.length > 4 ||
+                lines.some(line => !mooncakeSettingsIsObject(line) || typeof line.hrid !== 'string' ||
+                    !/^\/talisman_modifiers\/[a-z0-9_]+$/.test(line.hrid) || !Number.isInteger(line.grade) ||
+                    line.grade < 1 || line.grade > 6) || new Set(lines.map(line => line.hrid)).size !== lines.length)) {
+                throw mooncakeSettingsBackupError(`${path}.talismans`);
+            }
             const shrine = values.guild_shrine_speed_level;
             if (shrine !== undefined && shrine !== mooncakeNormalizeGuildShrineLevel(shrine)) {
                 throw mooncakeSettingsBackupError(`${path}.guild_shrine_speed_level`);
@@ -43877,8 +43686,15 @@
         if (buff !== undefined && buff !== 'system' && !(Number.isInteger(buff) && buff >= 0 && buff <= 20)) {
             throw mooncakeSettingsBackupError('virtual.community_enhancing_speed_level');
         }
+        const actions = backup.config.preferences.orderPriceActions;
+        if (actions !== undefined) {
+            const sequence = mooncakeParseOrderPriceSequence(actions);
+            if (!sequence) throw mooncakeSettingsBackupError('preferences.orderPriceActions');
+            backup.config.preferences.orderPriceActions = sequence;
+        }
         mooncakeValidateSettingsShape(backup.config.preferences, DEFAULT_PREFERENCES, 'preferences');
         mooncakeValidateSettingsShape(backup.config.features, DEFAULT_FEATURES, 'features');
+        mooncakeRemoveRetiredFeatureFlags(backup.config.features);
         mooncakeValidateSettingsShape(backup.config.ui, { fabVisible: true }, 'ui');
         for (const key of ['fabPosition', 'enhancementStopReminderPosition', 'enhancementStopReminderSize']) {
             const value = backup.config.ui[key];
@@ -44105,12 +43921,10 @@
         return { section, rows };
     }
 
-    function mooncakeCreateEnhancementSettingsToggle(key, title, description, titleText = '', rowTag = 'label') {
-        const isStandaloneControlRow = rowTag === 'div';
-        const row = document.createElement(isStandaloneControlRow ? 'div' : 'label');
+    function mooncakeCreateSettingsRow(kind, title, description, control, tag = 'label') {
+        const row = document.createElement(tag);
         row.setAttribute('data-mooncake-enhancement-settings-row', '1');
-        row.setAttribute('data-mooncake-enhancement-settings-row-kind', 'toggle');
-        row.title = titleText;
+        row.setAttribute('data-mooncake-enhancement-settings-row-kind', kind);
         const text = document.createElement('span');
         text.setAttribute('data-mooncake-enhancement-settings-row-copy', '1');
         const strong = document.createElement('strong');
@@ -44118,6 +43932,11 @@
         const detail = document.createElement('small');
         detail.textContent = description;
         text.append(strong, detail);
+        row.append(text, control);
+        return row;
+    }
+
+    function mooncakeCreateEnhancementSettingsToggle(key, title, description, titleText = '', rowTag = 'label') {
         const right = document.createElement('span');
         right.setAttribute('data-mooncake-enhancement-settings-row-control', '1');
         const state = document.createElement('span');
@@ -44129,81 +43948,47 @@
         input.setAttribute('aria-label', title);
         input.setAttribute('data-mooncake-enhancement-settings-toggle', key);
         right.append(state, input);
-        row.append(text, right);
-        if (isStandaloneControlRow) {
+        const row = mooncakeCreateSettingsRow('toggle', title, description, right, rowTag);
+        row.title = titleText;
+        if (rowTag === 'div') {
+            const text = row.firstElementChild;
             text.style.cursor = 'pointer';
             text.addEventListener('click', () => input.click());
         }
         return row;
     }
 
-    function mooncakeCreateEnhancementSettingsCommand(title, description, attribute, label, titleText = '') {
-        const row = document.createElement('div');
-        row.setAttribute('data-mooncake-enhancement-settings-row', '1');
-        row.setAttribute('data-mooncake-enhancement-settings-row-kind', 'command');
-        row.title = titleText;
-        const text = document.createElement('span');
-        text.setAttribute('data-mooncake-enhancement-settings-row-copy', '1');
-        const strong = document.createElement('strong');
-        strong.textContent = title;
-        const detail = document.createElement('small');
-        detail.textContent = description;
-        text.append(strong, detail);
+    function mooncakeAddSettingsManagerButton(row, attribute, title, open) {
         const button = document.createElement('button');
         button.type = 'button';
         button.setAttribute(attribute, '1');
-        button.textContent = label;
+        button.textContent = isZH ? '管理' : 'Manage';
         button.setAttribute('data-mooncake-enhancement-settings-command', '1');
-        row.append(text, button);
-        return row;
+        button.setAttribute('aria-label', title);
+        button.title = title;
+        button.addEventListener('click', event => {
+            event.preventDefault();
+            event.stopPropagation();
+            open(button);
+        });
+        row.querySelector('[data-mooncake-enhancement-settings-row-control]').appendChild(button);
+        return button;
     }
 
     function mooncakeCreateEnhancementSettingsSelectRow(title, description, select, dependency = '') {
-        const row = document.createElement('label');
-        row.setAttribute('data-mooncake-enhancement-settings-row', '1');
-        row.setAttribute('data-mooncake-enhancement-settings-row-kind', 'select');
-        const text = document.createElement('span');
-        text.setAttribute('data-mooncake-enhancement-settings-row-copy', '1');
-        const strong = document.createElement('strong');
-        strong.textContent = title;
-        const detail = document.createElement('small');
-        detail.textContent = description;
-        text.append(strong, detail);
         if (dependency) select.setAttribute(dependency, '1');
         select.setAttribute('data-mooncake-enhancement-settings-select', '1');
-        row.append(text, select);
-        return row;
+        return mooncakeCreateSettingsRow('select', title, description, select);
     }
 
     function mooncakeCreateEnhancementSettingsTextInputRow(title, description, input, dependency = '') {
-        const row = document.createElement('label');
-        row.setAttribute('data-mooncake-enhancement-settings-row', '1');
-        row.setAttribute('data-mooncake-enhancement-settings-row-kind', 'text-input');
-        const text = document.createElement('span');
-        text.setAttribute('data-mooncake-enhancement-settings-row-copy', '1');
-        const strong = document.createElement('strong');
-        strong.textContent = title;
-        const detail = document.createElement('small');
-        detail.textContent = description;
-        text.append(strong, detail);
         if (dependency) input.setAttribute(dependency, '1');
         input.setAttribute('data-mooncake-enhancement-settings-field', '1');
         input.style.width = '154px';
-        row.append(text, input);
-        return row;
+        return mooncakeCreateSettingsRow('text-input', title, description, input);
     }
 
     function mooncakeCreateEnhancementSettingsHourlyInputRow(title, description, input) {
-        const row = document.createElement('label');
-        row.setAttribute('data-mooncake-enhancement-settings-row', '1');
-        row.setAttribute('data-mooncake-enhancement-settings-row-kind', 'hourly-input');
-        const text = document.createElement('span');
-        text.setAttribute('data-mooncake-enhancement-settings-row-copy', '1');
-        const strong = document.createElement('strong');
-        strong.textContent = title;
-        const detail = document.createElement('small');
-        detail.textContent = description;
-        text.append(strong, detail);
         const control = document.createElement('span');
         control.setAttribute('data-mooncake-enhancement-settings-row-control', '1');
         input.setAttribute('data-mooncake-enhancement-settings-field', '1');
@@ -44214,8 +43999,78 @@
             color: 'rgba(225,232,250,.72)', fontSize: '11px', fontWeight: '700', whiteSpace: 'nowrap'
         });
         control.append(input, unit);
-        row.append(text, control);
-        return row;
+        return mooncakeCreateSettingsRow('hourly-input', title, description, control);
+    }
+
+    function mooncakeBindSettingsInput(input, read, write, blurOnEnter = false) {
+        input.value = String(read());
+        const commit = () => {
+            if (!write(input.value)) input.value = String(read());
+        };
+        input.addEventListener('change', commit);
+        input.addEventListener('keydown', event => {
+            if (event.key !== 'Enter') return;
+            event.preventDefault();
+            commit();
+            if (blurOnEnter) input.blur();
+        });
+    }
+
+    function mooncakeCreateSettingsHourlyInput(attribute, label, read, write, options = {}) {
+        const input = document.createElement('input');
+        input.type = 'number';
+        input.min = String(options.min ?? MOONCAKE_ORDER_TARGET_HOURLY_MIN_M);
+        input.max = String(options.max ?? MOONCAKE_ORDER_TARGET_HOURLY_MAX_M);
+        input.step = '0.1';
+        input.inputMode = 'decimal';
+        input.setAttribute(attribute, '1');
+        input.setAttribute('aria-label', label);
+        mooncakeBindNonNegativeHourlyInput(input);
+        mooncakeBindSettingsInput(input, read, write, options.blurOnEnter);
+        return input;
+    }
+
+    function mooncakeCreateOrderPriceSettings() {
+        const settings = document.createElement('div');
+        settings.dataset.mooncakePriceSettings = '1';
+        settings.hidden = config.features.orderPriceActions === false;
+        const input = document.createElement('input');
+        input.type = 'text';
+        input.autocomplete = 'off';
+        input.spellcheck = false;
+        input.dataset.mooncakePriceSequence = '1';
+        input.placeholder = DEFAULT_PREFERENCES.orderPriceActions;
+        input.value = config.preferences.orderPriceActions;
+        input.setAttribute('aria-label', isZH ? '市场快捷调价序列' : 'Market price shortcut sequence');
+        const help = isZH ? '逗号分隔，最多 12 个。留空恢复默认。' : 'Up to 12 shortcuts, separated by commas. Clear to reset.';
+        const row = mooncakeCreateEnhancementSettingsTextInputRow(isZH ? '调价序列' : 'Price shortcuts', help, input);
+        const note = row.querySelector('small');
+        note.setAttribute('role', 'status');
+        const apply = value => {
+            const sequence = mooncakeParseOrderPriceSequence(value);
+            input.value = sequence ?? config.preferences.orderPriceActions;
+            note.textContent = sequence ? help : (isZH
+                ? '未保存。最多 12 个，±1–1000 档，乘除 1.01–1000 倍，最多两位小数。'
+                : 'Not saved. Use up to 12 entries, ±1–1000 ticks or */ factors of 1.01–1000 with up to two decimals.');
+            note.style.color = sequence ? '' : '#ffb479';
+            if (!sequence || sequence === config.preferences.orderPriceActions) return;
+            config.preferences.orderPriceActions = sequence;
+            saveConfig();
+            mooncakeScheduleOrderModalScan();
+        };
+        input.addEventListener('change', () => apply(input.value));
+        input.addEventListener('keydown', event => {
+            if (event.key !== 'Enter' || event.isComposing) return;
+            event.preventDefault();
+            apply(input.value);
+        });
+        const reset = document.createElement('button');
+        reset.type = 'button';
+        reset.dataset.mooncakePriceReset = '1';
+        reset.textContent = isZH ? '恢复默认' : 'Reset';
+        reset.addEventListener('click', () => apply(''));
+        settings.append(row, reset);
+        return settings;
     }
 
     const MOONCAKE_BASE_ITEM_COST_PRICE_POLICY_ATTR = 'data-mooncake-base-item-cost-price-policy';
@@ -44415,8 +44270,8 @@
         const note = document.createElement('small');
         note.setAttribute('data-mooncake-base-item-cost-price-policy-note', '1');
         note.textContent = isZH
-            ? '自制亮起即启用，可拖拽排序；现成为单选。两条路线最终取最低。'
-            : 'Craft sources may be enabled and reordered; ready-made is single-choice. The lower complete route wins.';
+            ? '自制材料可拖拽排序。现成价单选，也用于精炼前的普通件。自制与现成取低价。'
+            : 'Drag to reorder material quotes. The ready-made side also applies to the base piece for refinement. The lower complete cost wins.';
         row.append(title, formula, groups, formulaEnd, note);
         mooncakeSyncBaseItemCostPricePolicyControls(row);
         return row;
@@ -44996,6 +44851,8 @@
             if (state) state.textContent = enabled ? (isZH ? '已启用' : 'On') : (isZH ? '已关闭' : 'Off');
             if (enabled) enabledCount += 1;
         });
+        const priceSettings = panel.querySelector('[data-mooncake-price-settings]');
+        if (priceSettings) priceSettings.hidden = config.features.orderPriceActions === false;
         const independentMyListingsTarget = mooncakeIsMyListingsTargetHourlyIndependent();
         panel.querySelectorAll(`[${MOONCAKE_MY_LISTINGS_TARGET_SETTINGS_INPUT_ATTR}="1"]`).forEach(input => {
             input.value = String(mooncakeGetMyListingsTargetHourlyM());
@@ -45095,7 +44952,10 @@
         if (options.refreshDebug) {
             const debugHost = panel.querySelector('[data-mooncake-enhancement-settings-debug]');
             if (debugHost) {
+                const showLoadouts = debugHost.querySelector('[data-mooncake-loadout-summary]')?.open;
                 debugHost.innerHTML = mooncakeBuildEnhancementCalculationDebugPanel();
+                const loadouts = debugHost.querySelector('[data-mooncake-loadout-summary]');
+                if (showLoadouts && loadouts) loadouts.open = true;
                 const details = debugHost.querySelector('[data-mooncake-enhance-debug]');
                 if (details) details.open = true;
             }
@@ -45113,347 +44973,376 @@
         configPanel.style.cssText = 'position:fixed;inset:0;z-index:2147483646;display:none;align-items:flex-start;justify-content:center;overflow:hidden;overscroll-behavior:contain;box-sizing:border-box;padding:max(clamp(12px,3vh,28px),env(safe-area-inset-top)) max(12px,env(safe-area-inset-right)) max(12px,env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-left));background:rgba(5,7,12,.72);color:#e8edf9;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;';
 
         const style = document.createElement('style');
+        const scope = '#better-loot-tracker-config-panel';
         style.textContent = `
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-dialog] { width:min(940px,100%); min-width:0; max-width:100%; height:min(760px,100%); max-height:100%; display:flex; flex-direction:column; overflow:hidden; box-sizing:border-box; border:1px solid rgba(143,161,222,.34); border-radius:8px; background:#151923; box-shadow:0 24px 76px rgba(0,0,0,.58); }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-chrome] { flex:0 0 auto; min-width:0; display:grid; grid-template-columns:minmax(0,1fr) 44px; align-items:stretch; padding-left:18px; border-bottom:1px solid rgba(151,166,217,.16); background:#151923; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-tablist] { min-width:0; display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:0; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-tab] { min-width:0; min-height:44px; cursor:pointer; border:0; border-bottom:2px solid transparent; background:transparent; color:rgba(220,228,248,.62); padding:8px 6px; font:inherit; font-size:12px; font-weight:800; line-height:1.3; letter-spacing:0; overflow-wrap:anywhere; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-tab][aria-selected="true"] { border-bottom-color:#7891ec; background:rgba(77,96,157,.18); color:#f1f5ff; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-tab]:focus-visible { outline:2px solid #8fa6f5; outline-offset:-3px; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-body] { flex:1 1 auto; min-width:0; min-height:0; overflow:hidden; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-tabpanel] { width:100%; height:100%; min-width:0; overflow-x:hidden; overflow-y:auto; overscroll-behavior:contain; box-sizing:border-box; padding:0 18px 18px; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-tabpanel="settings"] { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); grid-template-areas:"transfer transfer" "market listings" "chat enhance" "quote quote"; align-content:start; align-items:start; gap:0 24px; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-easter-egg] { grid-area:quote; min-width:0; margin:16px 0 2px; padding:10px 12px 2px; box-sizing:border-box; border-top:1px dashed rgba(151,166,217,.22); color:rgba(220,228,248,.58); font-size:12px; font-weight:650; line-height:1.55; text-align:center; overflow-wrap:anywhere; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-easter-egg-quote] { display:block; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-tabpanel][hidden] { display:none !important; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-section] { min-width:0; padding:15px 0; border-bottom:1px solid rgba(151,166,217,.13); }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-section="wide"] { grid-column:1 / -1; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-group="market"] { grid-area:market; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-group="listings"] { grid-area:listings; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-group="chat"] { grid-area:chat; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-group="enhance"] { grid-area:enhance; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-section-heading] h3 { margin:0; color:#f1f4fe; font-size:15px; line-height:1.3; letter-spacing:0; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-section-heading] p { margin:4px 0 9px; color:rgba(220,228,248,.58); font-size:11px; line-height:1.45; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-group] > [data-mooncake-enhancement-settings-section-heading] { display:flex; align-items:baseline; gap:8px; margin-bottom:6px; min-width:0; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-group] > [data-mooncake-enhancement-settings-section-heading] h3 { flex:0 0 auto; white-space:nowrap; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-group] > [data-mooncake-enhancement-settings-section-heading] p { min-width:0; margin:0; font-size:11px; line-height:1.3; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-rows] { min-width:0; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-row] { display:grid; min-width:0; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:12px; min-height:48px; padding:8px 0; border-top:1px solid rgba(151,166,217,.10); box-sizing:border-box; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-row]:first-child { border-top:0; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-row-copy] { min-width:0; display:grid; gap:2px; overflow-wrap:anywhere; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-row-copy] strong { color:rgba(242,246,255,.96); font-size:13px; line-height:1.25; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-row-copy] small { color:rgba(220,228,248,.60); font-size:11px; line-height:1.36; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-row-control] { display:inline-flex; align-items:center; gap:8px; flex:0 0 auto; }
-            #better-loot-tracker-config-panel [data-mooncake-base-item-cost-price-policy] { min-width:0; display:grid; grid-template-columns:auto auto minmax(0,1fr) auto; align-items:center; gap:6px; min-height:58px; padding:7px 0; box-sizing:border-box; border-top:1px solid rgba(151,166,217,.10); }
-            #better-loot-tracker-config-panel [data-mooncake-base-item-cost-price-policy-title] { color:rgba(242,246,255,.96); font-size:13px; font-weight:800; white-space:nowrap; }
-            #better-loot-tracker-config-panel [data-mooncake-base-item-cost-price-policy-formula], #better-loot-tracker-config-panel [data-mooncake-base-item-cost-price-policy-formula-end] { color:rgba(170,190,245,.82); font-family:ui-monospace,SFMono-Regular,Consolas,monospace; font-size:12px; font-weight:800; white-space:nowrap; }
-            #better-loot-tracker-config-panel [data-mooncake-base-item-cost-price-policy-groups] { min-width:0; display:grid; gap:4px; }
-            #better-loot-tracker-config-panel [data-mooncake-base-item-cost-price-policy-group] { min-width:0; display:grid; grid-template-columns:max-content minmax(0,1fr); align-items:center; gap:5px; }
-            #better-loot-tracker-config-panel [data-mooncake-base-item-cost-price-policy-group-label] { color:rgba(209,220,247,.68); font-size:11px; font-weight:750; white-space:nowrap; }
-            #better-loot-tracker-config-panel [data-mooncake-base-item-cost-price-policy-note] { grid-column:1 / -1; min-width:0; color:rgba(202,215,245,.60); font-size:10px; font-weight:650; line-height:1.35; overflow-wrap:anywhere; }
-            #better-loot-tracker-config-panel [data-mooncake-base-item-cost-price-policy-options] { min-width:0; display:flex; flex-wrap:wrap; align-items:center; gap:4px; }
-            #better-loot-tracker-config-panel [data-mooncake-base-item-cost-price-policy-source] { min-width:0; min-height:26px; box-sizing:border-box; cursor:pointer; border:1px solid rgba(142,158,202,.25); border-radius:4px; background:rgba(25,30,45,.72); color:rgba(198,209,235,.50); padding:3px 6px; font:inherit; font-size:11px; font-weight:800; line-height:1; white-space:nowrap; transition:background .12s ease,border-color .12s ease,color .12s ease,transform .12s ease; }
-            #better-loot-tracker-config-panel [data-mooncake-base-item-cost-price-policy-source][aria-pressed="true"] { border-color:rgba(127,154,245,.76); background:rgba(72,94,180,.86); color:#f4f7ff; box-shadow:0 0 0 1px rgba(109,138,239,.16) inset; }
-            #better-loot-tracker-config-panel [data-mooncake-base-item-cost-price-policy-group="material"] [data-mooncake-base-item-cost-price-policy-source][aria-pressed="true"] { cursor:grab; }
-            #better-loot-tracker-config-panel [data-mooncake-base-item-cost-price-policy-group="material"] [data-mooncake-base-item-cost-price-policy-source][aria-pressed="true"]:active { cursor:grabbing; }
-            #better-loot-tracker-config-panel [data-mooncake-base-item-cost-price-policy-source][data-mooncake-base-item-cost-price-policy-dragging="1"] { opacity:.46; transform:scale(.96); }
-            #better-loot-tracker-config-panel [data-mooncake-base-item-cost-price-policy-source][data-mooncake-base-item-cost-price-policy-drop-target="1"] { border-color:#b7cafb; box-shadow:0 0 0 2px rgba(127,154,245,.28); }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-toggle-state] { color:rgba(219,228,250,.63); font-size:10px; font-weight:700; white-space:nowrap; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-toggle] { appearance:none; width:42px; height:24px; margin:0; border:1px solid rgba(190,199,226,.24); border-radius:999px; background:#5a6070; cursor:pointer; position:relative; transition:background .14s ease,border-color .14s ease; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-toggle]::after { content:''; position:absolute; width:18px; height:18px; left:2px; top:2px; border-radius:50%; background:#fff; box-shadow:0 1px 3px rgba(0,0,0,.36); transition:transform .14s ease; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-toggle]:checked { background:#536dd6; border-color:#7d94f1; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-toggle]:checked::after { transform:translateX(18px); }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-command] { display:inline-flex; align-items:center; justify-content:center; width:auto; min-width:54px; min-height:28px; box-sizing:border-box; cursor:pointer; border:1px solid rgba(151,171,236,.38); border-radius:5px; background:rgba(65,78,125,.70); color:#edf2ff; padding:3px 8px; font-size:11px; line-height:1.3; font-weight:700; white-space:nowrap; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-select], #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-field] { min-width:0; min-height:36px; max-width:100%; box-sizing:border-box; border:1px solid rgba(151,171,236,.33); border-radius:5px; background:rgba(9,13,23,.72); color:#edf2ff; padding:5px 7px; font-size:12px; font-weight:700; }
-            #better-loot-tracker-config-panel [data-mooncake-hourly-wage-color-profile] { position:relative; flex:0 0 auto; min-width:0; }
-            #better-loot-tracker-config-panel [data-mooncake-hourly-wage-color-profile] > summary { display:flex; align-items:center; justify-content:center; width:auto; min-width:54px; min-height:28px; box-sizing:border-box; border:1px solid rgba(151,171,236,.38); border-radius:5px; background:rgba(65,78,125,.70); color:#edf2ff; cursor:pointer; padding:3px 8px; font-size:11px; line-height:1.3; font-weight:700; list-style:none; user-select:none; white-space:nowrap; }
-            #better-loot-tracker-config-panel [data-mooncake-hourly-wage-color-profile] > summary::-webkit-details-marker { display:none; }
-            #better-loot-tracker-config-panel [data-mooncake-hourly-wage-color-profile][open] { z-index:80; }
-            #better-loot-tracker-config-panel [data-mooncake-hourly-wage-color-profile][open] > summary { border-color:#93aaf8; background:rgba(79,98,172,.88); }
-            #better-loot-tracker-config-panel [data-mooncake-hourly-wage-color-profile-popover] { position:absolute; z-index:1; top:calc(100% + 6px); right:0; width:292px; max-height:min(320px,calc(100vh - 150px)); box-sizing:border-box; overflow:auto; border:1px solid rgba(151,171,236,.44); border-radius:6px; background:rgb(19,24,42); box-shadow:0 10px 28px rgba(0,0,0,.48); }
-            #better-loot-tracker-config-panel [data-mooncake-hourly-wage-color-profile-grid] { display:grid; gap:5px; padding:7px; }
-            #better-loot-tracker-config-panel [data-mooncake-hourly-wage-color-profile-tier] { min-width:0; display:grid; grid-template-columns:28px minmax(0,1fr) 64px; align-items:center; gap:6px; min-height:28px; color:rgba(225,232,250,.84); }
-            #better-loot-tracker-config-panel [data-mooncake-hourly-wage-color-profile-color] { width:28px; height:24px; min-width:0; padding:1px; border:1px solid rgba(151,171,236,.42); border-radius:4px; background:rgba(9,13,23,.72); cursor:pointer; }
-            #better-loot-tracker-config-panel [data-mooncake-hourly-wage-color-profile-tier-copy] { min-width:0; display:grid; gap:1px; }
-            #better-loot-tracker-config-panel [data-mooncake-hourly-wage-color-profile-tier-copy] strong { color:#edf2ff; font-size:11px; line-height:1.18; }
-            #better-loot-tracker-config-panel [data-mooncake-hourly-wage-color-profile-tier-copy] small { overflow:hidden; color:rgba(204,216,245,.57); font-size:9px; line-height:1.18; text-overflow:ellipsis; white-space:nowrap; }
-            #better-loot-tracker-config-panel [data-mooncake-hourly-wage-color-profile-threshold] { width:64px; min-width:0; height:25px; box-sizing:border-box; border:1px solid rgba(151,171,236,.33); border-radius:4px; background:rgba(9,13,23,.72); color:#edf2ff; padding:3px 5px; font-size:11px; font-weight:750; text-align:right; }
-            #better-loot-tracker-config-panel [data-mooncake-hourly-wage-color-profile-footer] { display:flex; justify-content:flex-end; padding:0 7px 7px; border-top:1px solid rgba(151,166,217,.14); padding-top:6px; }
-            #better-loot-tracker-config-panel [data-mooncake-hourly-wage-color-profile-footer] button { cursor:pointer; min-height:25px; border:1px solid rgba(151,171,236,.38); border-radius:4px; background:rgba(65,78,125,.70); color:#edf2ff; padding:3px 7px; font-size:10px; font-weight:800; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-field-grid] { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px 12px; padding:8px 0; border-top:1px solid rgba(151,166,217,.10); }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-field-group] { grid-column:1 / -1; display:flex; align-items:center; gap:7px; min-width:0; color:#edf2ff; font-size:11px; font-weight:800; line-height:1.2; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-field-group]::after { content:''; flex:1 1 auto; min-width:16px; height:1px; background:rgba(151,166,217,.24); }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-field-label] { display:grid; grid-template-columns:minmax(0,1fr) 72px; align-items:center; gap:7px; min-width:0; color:rgba(225,232,250,.80); font-size:11px; font-weight:700; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-chat-threshold] { grid-template-columns:minmax(0,1fr) 72px auto; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-chat-threshold-unit] { color:rgba(225,232,250,.72); font-variant-numeric:tabular-nums; white-space:nowrap; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-chat-format] { grid-column:1 / -1; grid-template-columns:minmax(0,1fr) 132px; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-chat-format] select { width:100%; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-column-grid] { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:7px 10px; padding:8px 0; border-top:1px solid rgba(151,166,217,.10); }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-column-grid] label { display:flex; align-items:center; gap:5px; min-width:0; color:rgba(225,232,250,.78); font-size:11px; white-space:nowrap; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-virtual-grid] { min-width:0; }
+            ${scope} [data-mooncake-enhancement-settings-dialog] { width:min(940px,100%); min-width:0; max-width:100%; height:min(760px,100%); max-height:100%; display:flex; flex-direction:column; overflow:hidden; box-sizing:border-box; border:1px solid rgba(143,161,222,.34); border-radius:8px; background:#151923; box-shadow:0 24px 76px rgba(0,0,0,.58); }
+            ${scope} [data-mooncake-enhancement-settings-chrome] { flex:0 0 auto; min-width:0; display:grid; grid-template-columns:minmax(0,1fr) 44px; align-items:stretch; padding-left:18px; border-bottom:1px solid rgba(151,166,217,.16); background:#151923; }
+            ${scope} [data-mooncake-enhancement-settings-tablist] { min-width:0; display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:0; }
+            ${scope} [data-mooncake-enhancement-settings-tab] { min-width:0; min-height:44px; cursor:pointer; border:0; border-bottom:2px solid transparent; background:transparent; color:rgba(220,228,248,.62); padding:8px 6px; font:inherit; font-size:12px; font-weight:800; line-height:1.3; letter-spacing:0; overflow-wrap:anywhere; }
+            ${scope} [data-mooncake-enhancement-settings-tab][aria-selected="true"] { border-bottom-color:#7891ec; background:rgba(77,96,157,.18); color:#f1f5ff; }
+            ${scope} [data-mooncake-enhancement-settings-tab]:focus-visible { outline:2px solid #8fa6f5; outline-offset:-3px; }
+            ${scope} [data-mooncake-enhancement-settings-body] { flex:1 1 auto; min-width:0; min-height:0; overflow:hidden; }
+            ${scope} [data-mooncake-enhancement-settings-tabpanel] { width:100%; height:100%; min-width:0; overflow-x:hidden; overflow-y:auto; overscroll-behavior:contain; box-sizing:border-box; padding:0 18px 18px; }
+            ${scope} [data-mooncake-enhancement-settings-tabpanel="settings"] { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); grid-template-areas:"transfer transfer" "market listings" "chat enhance" "quote quote"; align-content:start; align-items:start; gap:0 24px; }
+            ${scope} [data-mooncake-enhancement-settings-easter-egg] { grid-area:quote; min-width:0; margin:16px 0 2px; padding:10px 12px 2px; box-sizing:border-box; border-top:1px dashed rgba(151,166,217,.22); color:rgba(220,228,248,.58); font-size:12px; font-weight:650; line-height:1.55; text-align:center; overflow-wrap:anywhere; }
+            ${scope} [data-mooncake-enhancement-settings-easter-egg-quote] { display:block; }
+            ${scope} [data-mooncake-enhancement-settings-tabpanel][hidden] { display:none !important; }
+            ${scope} [data-mooncake-enhancement-settings-section] { min-width:0; padding:15px 0; border-bottom:1px solid rgba(151,166,217,.13); }
+            ${scope} [data-mooncake-enhancement-settings-section="wide"] { grid-column:1 / -1; }
+            ${scope} [data-mooncake-enhancement-settings-group="market"] { grid-area:market; }
+            ${scope} [data-mooncake-enhancement-settings-group="listings"] { grid-area:listings; }
+            ${scope} [data-mooncake-enhancement-settings-group="chat"] { grid-area:chat; }
+            ${scope} [data-mooncake-enhancement-settings-group="enhance"] { grid-area:enhance; }
+            ${scope} [data-mooncake-enhancement-settings-section-heading] h3 { margin:0; color:#f1f4fe; font-size:15px; line-height:1.3; letter-spacing:0; }
+            ${scope} [data-mooncake-enhancement-settings-section-heading] p { margin:4px 0 9px; color:rgba(220,228,248,.58); font-size:11px; line-height:1.45; }
+            ${scope} [data-mooncake-enhancement-settings-group] > [data-mooncake-enhancement-settings-section-heading] { display:flex; align-items:baseline; gap:8px; margin-bottom:6px; min-width:0; }
+            ${scope} [data-mooncake-enhancement-settings-group] > [data-mooncake-enhancement-settings-section-heading] h3 { flex:0 0 auto; white-space:nowrap; }
+            ${scope} [data-mooncake-enhancement-settings-group] > [data-mooncake-enhancement-settings-section-heading] p { min-width:0; margin:0; font-size:11px; line-height:1.3; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+            ${scope} [data-mooncake-enhancement-settings-rows] { min-width:0; }
+            ${scope} [data-mooncake-price-settings] { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:6px; align-items:center; border-top:1px solid rgba(151,166,217,.10); }
+            ${scope} [data-mooncake-price-settings][hidden] { display:none !important; }
+            ${scope} [data-mooncake-price-reset] { padding:5px 7px; font-size:11px; color:#b8caeb; border:1px solid #445876; border-radius:4px; background:#202c43; cursor:pointer; }
+            @media (max-width:480px) {
+                ${scope} [data-mooncake-price-reset] { align-self:end; height:42px; margin-bottom:8px; }
+            }
+            ${scope} [data-mooncake-enhancement-settings-row] { display:grid; min-width:0; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:12px; min-height:48px; padding:8px 0; border-top:1px solid rgba(151,166,217,.10); box-sizing:border-box; }
+            ${scope} [data-mooncake-enhancement-settings-row]:first-child { border-top:0; }
+            ${scope} [data-mooncake-enhancement-settings-row-copy] { min-width:0; display:grid; gap:2px; overflow-wrap:anywhere; }
+            ${scope} [data-mooncake-enhancement-settings-row-copy] strong { color:rgba(242,246,255,.96); font-size:13px; line-height:1.25; }
+            ${scope} [data-mooncake-enhancement-settings-row-copy] small { color:rgba(220,228,248,.60); font-size:11px; line-height:1.36; }
+            ${scope} [data-mooncake-enhancement-settings-row-control] { display:inline-flex; align-items:center; gap:8px; flex:0 0 auto; }
+            ${scope} [data-mooncake-base-item-cost-price-policy] { min-width:0; display:grid; grid-template-columns:auto auto minmax(0,1fr) auto; align-items:center; gap:6px; min-height:58px; padding:7px 0; box-sizing:border-box; border-top:1px solid rgba(151,166,217,.10); }
+            ${scope} [data-mooncake-base-item-cost-price-policy-title] { color:rgba(242,246,255,.96); font-size:13px; font-weight:800; white-space:nowrap; }
+            ${scope} [data-mooncake-base-item-cost-price-policy-formula], ${scope} [data-mooncake-base-item-cost-price-policy-formula-end] { color:rgba(170,190,245,.82); font-family:ui-monospace,SFMono-Regular,Consolas,monospace; font-size:12px; font-weight:800; white-space:nowrap; }
+            ${scope} [data-mooncake-base-item-cost-price-policy-groups] { min-width:0; display:grid; gap:4px; }
+            ${scope} [data-mooncake-base-item-cost-price-policy-group] { min-width:0; display:grid; grid-template-columns:max-content minmax(0,1fr); align-items:center; gap:5px; }
+            ${scope} [data-mooncake-base-item-cost-price-policy-group-label] { color:rgba(209,220,247,.68); font-size:11px; font-weight:750; white-space:nowrap; }
+            ${scope} [data-mooncake-base-item-cost-price-policy-note] { grid-column:1 / -1; min-width:0; color:rgba(202,215,245,.60); font-size:10px; font-weight:650; line-height:1.35; overflow-wrap:anywhere; }
+            ${scope} [data-mooncake-base-item-cost-price-policy-options] { min-width:0; display:flex; flex-wrap:wrap; align-items:center; gap:4px; }
+            ${scope} [data-mooncake-base-item-cost-price-policy-source] { min-width:0; min-height:26px; box-sizing:border-box; cursor:pointer; border:1px solid rgba(142,158,202,.25); border-radius:4px; background:rgba(25,30,45,.72); color:rgba(198,209,235,.50); padding:3px 6px; font:inherit; font-size:11px; font-weight:800; line-height:1; white-space:nowrap; transition:background .12s ease,border-color .12s ease,color .12s ease,transform .12s ease; }
+            ${scope} [data-mooncake-base-item-cost-price-policy-source][aria-pressed="true"] { border-color:rgba(127,154,245,.76); background:rgba(72,94,180,.86); color:#f4f7ff; box-shadow:0 0 0 1px rgba(109,138,239,.16) inset; }
+            ${scope} [data-mooncake-base-item-cost-price-policy-group="material"] [data-mooncake-base-item-cost-price-policy-source][aria-pressed="true"] { cursor:grab; }
+            ${scope} [data-mooncake-base-item-cost-price-policy-group="material"] [data-mooncake-base-item-cost-price-policy-source][aria-pressed="true"]:active { cursor:grabbing; }
+            ${scope} [data-mooncake-base-item-cost-price-policy-source][data-mooncake-base-item-cost-price-policy-dragging="1"] { opacity:.46; transform:scale(.96); }
+            ${scope} [data-mooncake-base-item-cost-price-policy-source][data-mooncake-base-item-cost-price-policy-drop-target="1"] { border-color:#b7cafb; box-shadow:0 0 0 2px rgba(127,154,245,.28); }
+            ${scope} [data-mooncake-enhancement-settings-toggle-state] { color:rgba(219,228,250,.63); font-size:10px; font-weight:700; white-space:nowrap; }
+            ${scope} [data-mooncake-enhancement-settings-toggle] { appearance:none; width:42px; height:24px; margin:0; border:1px solid rgba(190,199,226,.24); border-radius:999px; background:#5a6070; cursor:pointer; position:relative; transition:background .14s ease,border-color .14s ease; }
+            ${scope} [data-mooncake-enhancement-settings-toggle]::after { content:''; position:absolute; width:18px; height:18px; left:2px; top:2px; border-radius:50%; background:#fff; box-shadow:0 1px 3px rgba(0,0,0,.36); transition:transform .14s ease; }
+            ${scope} [data-mooncake-enhancement-settings-toggle]:checked { background:#536dd6; border-color:#7d94f1; }
+            ${scope} [data-mooncake-enhancement-settings-toggle]:checked::after { transform:translateX(18px); }
+            ${scope} [data-mooncake-enhancement-settings-command] { display:inline-flex; align-items:center; justify-content:center; width:auto; min-width:54px; min-height:28px; box-sizing:border-box; cursor:pointer; border:1px solid rgba(151,171,236,.38); border-radius:5px; background:rgba(65,78,125,.70); color:#edf2ff; padding:3px 8px; font-size:11px; line-height:1.3; font-weight:700; white-space:nowrap; }
+            ${scope} [data-mooncake-enhancement-settings-select], ${scope} [data-mooncake-enhancement-settings-field] { min-width:0; min-height:36px; max-width:100%; box-sizing:border-box; border:1px solid rgba(151,171,236,.33); border-radius:5px; background:rgba(9,13,23,.72); color:#edf2ff; padding:5px 7px; font-size:12px; font-weight:700; }
+            ${scope} [data-mooncake-hourly-wage-color-profile] { position:relative; flex:0 0 auto; min-width:0; }
+            ${scope} [data-mooncake-hourly-wage-color-profile] > summary { display:flex; align-items:center; justify-content:center; width:auto; min-width:54px; min-height:28px; box-sizing:border-box; border:1px solid rgba(151,171,236,.38); border-radius:5px; background:rgba(65,78,125,.70); color:#edf2ff; cursor:pointer; padding:3px 8px; font-size:11px; line-height:1.3; font-weight:700; list-style:none; user-select:none; white-space:nowrap; }
+            ${scope} [data-mooncake-hourly-wage-color-profile] > summary::-webkit-details-marker { display:none; }
+            ${scope} [data-mooncake-hourly-wage-color-profile][open] { z-index:80; }
+            ${scope} [data-mooncake-hourly-wage-color-profile][open] > summary { border-color:#93aaf8; background:rgba(79,98,172,.88); }
+            ${scope} [data-mooncake-hourly-wage-color-profile-popover] { position:absolute; z-index:1; top:calc(100% + 6px); right:0; width:292px; max-height:min(320px,calc(100vh - 150px)); box-sizing:border-box; overflow:auto; border:1px solid rgba(151,171,236,.44); border-radius:6px; background:rgb(19,24,42); box-shadow:0 10px 28px rgba(0,0,0,.48); }
+            ${scope} [data-mooncake-hourly-wage-color-profile-grid] { display:grid; gap:5px; padding:7px; }
+            ${scope} [data-mooncake-hourly-wage-color-profile-tier] { min-width:0; display:grid; grid-template-columns:28px minmax(0,1fr) 64px; align-items:center; gap:6px; min-height:28px; color:rgba(225,232,250,.84); }
+            ${scope} [data-mooncake-hourly-wage-color-profile-color] { width:28px; height:24px; min-width:0; padding:1px; border:1px solid rgba(151,171,236,.42); border-radius:4px; background:rgba(9,13,23,.72); cursor:pointer; }
+            ${scope} [data-mooncake-hourly-wage-color-profile-tier-copy] { min-width:0; display:grid; gap:1px; }
+            ${scope} [data-mooncake-hourly-wage-color-profile-tier-copy] strong { color:#edf2ff; font-size:11px; line-height:1.18; }
+            ${scope} [data-mooncake-hourly-wage-color-profile-tier-copy] small { overflow:hidden; color:rgba(204,216,245,.57); font-size:9px; line-height:1.18; text-overflow:ellipsis; white-space:nowrap; }
+            ${scope} [data-mooncake-hourly-wage-color-profile-threshold] { width:64px; min-width:0; height:25px; box-sizing:border-box; border:1px solid rgba(151,171,236,.33); border-radius:4px; background:rgba(9,13,23,.72); color:#edf2ff; padding:3px 5px; font-size:11px; font-weight:750; text-align:right; }
+            ${scope} [data-mooncake-hourly-wage-color-profile-footer] { display:flex; justify-content:flex-end; padding:0 7px 7px; border-top:1px solid rgba(151,166,217,.14); padding-top:6px; }
+            ${scope} [data-mooncake-hourly-wage-color-profile-footer] button { cursor:pointer; min-height:25px; border:1px solid rgba(151,171,236,.38); border-radius:4px; background:rgba(65,78,125,.70); color:#edf2ff; padding:3px 7px; font-size:10px; font-weight:800; }
+            ${scope} [data-mooncake-enhancement-settings-field-grid] { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px 12px; padding:8px 0; border-top:1px solid rgba(151,166,217,.10); }
+            ${scope} [data-mooncake-enhancement-settings-field-group] { grid-column:1 / -1; display:flex; align-items:center; gap:7px; min-width:0; color:#edf2ff; font-size:11px; font-weight:800; line-height:1.2; }
+            ${scope} [data-mooncake-enhancement-settings-field-group]::after { content:''; flex:1 1 auto; min-width:16px; height:1px; background:rgba(151,166,217,.24); }
+            ${scope} [data-mooncake-enhancement-settings-field-label] { display:grid; grid-template-columns:minmax(0,1fr) 72px; align-items:center; gap:7px; min-width:0; color:rgba(225,232,250,.80); font-size:11px; font-weight:700; }
+            ${scope} [data-mooncake-enhancement-settings-chat-threshold] { grid-template-columns:minmax(0,1fr) 72px auto; }
+            ${scope} [data-mooncake-enhancement-settings-chat-threshold-unit] { color:rgba(225,232,250,.72); font-variant-numeric:tabular-nums; white-space:nowrap; }
+            ${scope} [data-mooncake-enhancement-settings-chat-format] { grid-column:1 / -1; grid-template-columns:minmax(0,1fr) 132px; }
+            ${scope} [data-mooncake-enhancement-settings-chat-format] select { width:100%; }
+            ${scope} [data-mooncake-enhancement-settings-column-grid] { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:7px 10px; padding:8px 0; border-top:1px solid rgba(151,166,217,.10); }
+            ${scope} [data-mooncake-enhancement-settings-column-grid] label { display:flex; align-items:center; gap:5px; min-width:0; color:rgba(225,232,250,.78); font-size:11px; white-space:nowrap; }
+            ${scope} [data-mooncake-enhancement-settings-virtual-grid] { min-width:0; }
             /* The virtual setup has many small numeric fields. Arrange them as
              * a compact desktop form instead of spending a full row per pair. */
-            #better-loot-tracker-config-panel [data-mooncake-virtual-config-grid-container] { display:grid !important; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px 10px; align-items:start; min-width:0; }
-            #better-loot-tracker-config-panel [data-mooncake-virtual-config-grid-container] > [data-mooncake-virtual-config-group] { min-width:0; margin:0 !important; }
-            #better-loot-tracker-config-panel [data-mooncake-virtual-config-group="basic"], #better-loot-tracker-config-panel [data-mooncake-virtual-config-group="enhancer"], #better-loot-tracker-config-panel [data-mooncake-virtual-config-group="apparel"], #better-loot-tracker-config-panel [data-mooncake-virtual-config-group="consumables"] { display:contents !important; }
-            #better-loot-tracker-config-panel [data-mooncake-virtual-config-grid-container] [data-mooncake-virtual-config-group] > div { min-width:0; }
-            #better-loot-tracker-config-panel [data-mooncake-virtual-config-grid-container] [data-mooncake-virtual-config-group] label[style*="display: block"] { margin-bottom:2px !important; font-size:11px !important; line-height:1.25; }
-            #better-loot-tracker-config-panel [data-mooncake-virtual-config-grid-container] input:not([type="checkbox"]):not([type="hidden"]), #better-loot-tracker-config-panel [data-mooncake-virtual-config-grid-container] select { min-height:30px; padding:4px 6px !important; box-sizing:border-box; }
-            #better-loot-tracker-config-panel [data-mooncake-virtual-config-group="cape"] { grid-column:span 2; }
-            #better-loot-tracker-config-panel [data-mooncake-virtual-config-group="cape"] > div { gap:8px !important; }
-            #better-loot-tracker-config-panel [data-mooncake-virtual-config-group="achievement"] { grid-column:span 2; display:flex; align-items:center; min-height:30px; }
-            #better-loot-tracker-config-panel [data-mooncake-virtual-config-group="achievement"] label { gap:6px !important; font-size:12px; line-height:1.25; }
-            #better-loot-tracker-config-panel [data-mooncake-virtual-config-group="hint"] { align-self:center; color:#64748b; font-size:10px !important; line-height:1.25; text-align:right !important; }
-            #better-loot-tracker-config-panel [data-mooncake-virtual-community-buff] { grid-column:auto; display:flex; align-items:center; flex-wrap:wrap; gap:5px 12px; min-width:0; min-height:30px; margin:0 !important; }
-            #better-loot-tracker-config-panel [data-mooncake-virtual-community-buff-title] { display:inline; margin:0; color:#b8c6df; font-size:12px; font-weight:800; white-space:nowrap; }
-            #better-loot-tracker-config-panel [data-mooncake-virtual-community-buff-controls] { display:flex; align-items:center; flex-wrap:wrap; gap:5px 9px; min-width:0; }
-            #better-loot-tracker-config-panel [data-mooncake-virtual-community-buff-follow] { display:inline-flex; align-items:center; gap:5px; min-height:30px; color:#e7edf9; font-size:11px; font-weight:750; white-space:nowrap; cursor:pointer; }
-            #better-loot-tracker-config-panel [data-mooncake-virtual-community-buff-follow] input { width:16px; height:16px; margin:0; accent-color:#6f86e8; }
-            #better-loot-tracker-config-panel [data-mooncake-virtual-community-buff-level] { display:inline-flex; align-items:center; gap:5px; min-height:30px; color:rgba(220,228,248,.72); font-size:11px; font-weight:700; white-space:nowrap; }
-            #better-loot-tracker-config-panel [data-mooncake-virtual-community-buff-level] input { width:54px; min-width:0; box-sizing:border-box; padding:4px 5px; border:1px solid rgba(148,163,184,.24); border-radius:4px; background:rgba(30,41,59,.80); color:#e2e8f0; font:inherit; text-align:center; }
-            #better-loot-tracker-config-panel [data-mooncake-virtual-community-buff-level] input:disabled { cursor:not-allowed; opacity:.52; }
-            #better-loot-tracker-config-panel [data-mooncake-virtual-community-buff-summary] { min-width:0; color:rgba(157,226,197,.92); font-size:10px; font-weight:750; white-space:nowrap; }
-            #better-loot-tracker-config-panel [data-mooncake-virtual-community-buff-hint] { display:none; }
-            #better-loot-tracker-config-panel [data-mooncake-virtual-equipment-preset] { display:grid; grid-template-columns:110px minmax(0,1fr); gap:4px 10px; align-items:center; min-width:0; padding:0 0 8px; margin:0 0 7px; border-bottom:1px solid rgba(151,166,217,.13); }
-            #better-loot-tracker-config-panel [data-mooncake-virtual-equipment-preset-copy] { min-width:0; display:grid; gap:2px; }
-            #better-loot-tracker-config-panel [data-mooncake-virtual-equipment-preset-copy] strong { color:#f1f4fe; font-size:12px; line-height:1.25; }
-            #better-loot-tracker-config-panel [data-mooncake-virtual-equipment-preset-copy] small { display:none; }
-            #better-loot-tracker-config-panel [data-mooncake-virtual-equipment-preset-controls] { min-width:0; display:grid; grid-template-columns:minmax(160px,1.1fr) minmax(150px,.8fr) auto auto; gap:6px; }
-            #better-loot-tracker-config-panel [data-mooncake-virtual-equipment-preset-select] { grid-column:auto; min-width:0; min-height:31px; box-sizing:border-box; border:1px solid rgba(151,171,236,.33); border-radius:5px; background:rgba(9,13,23,.72); color:#edf2ff; padding:4px 6px; font-size:11px; font-weight:700; }
-            #better-loot-tracker-config-panel [data-mooncake-virtual-equipment-preset-name] { min-width:0; min-height:31px; box-sizing:border-box; border:1px solid rgba(151,171,236,.33); border-radius:5px; background:rgba(9,13,23,.72); color:#edf2ff; padding:4px 6px; font:inherit; font-size:11px; font-weight:650; }
-            #better-loot-tracker-config-panel [data-mooncake-virtual-equipment-preset-save], #better-loot-tracker-config-panel [data-mooncake-virtual-equipment-preset-delete] { cursor:pointer; min-height:31px; border:1px solid rgba(151,171,236,.42); border-radius:5px; background:rgba(65,78,125,.70); color:#edf2ff; padding:4px 8px; font-size:11px; font-weight:800; white-space:nowrap; }
-            #better-loot-tracker-config-panel [data-mooncake-virtual-equipment-preset-delete] { border-color:rgba(235,115,133,.48); background:rgba(119,47,60,.62); }
-            #better-loot-tracker-config-panel [data-mooncake-virtual-equipment-preset-save]:disabled, #better-loot-tracker-config-panel [data-mooncake-virtual-equipment-preset-delete]:disabled { cursor:default; opacity:.48; }
-            #better-loot-tracker-config-panel [data-mooncake-virtual-equipment-preset-status] { grid-column:1 / -1; min-width:0; color:rgba(175,233,203,.88); font-size:10px; line-height:1.25; }
-            #better-loot-tracker-config-panel [data-mooncake-virtual-rival-queue] { min-width:0; display:grid; gap:6px; margin:0 0 8px; padding:8px 9px; border:1px solid rgba(93,193,226,.28); border-radius:6px; background:rgba(16,39,55,.28); box-shadow:inset 0 1px 0 rgba(152,232,255,.06); }
-            #better-loot-tracker-config-panel [data-mooncake-virtual-rival-queue-header] { min-width:0; display:flex; align-items:center; justify-content:space-between; gap:10px; }
-            #better-loot-tracker-config-panel [data-mooncake-virtual-rival-queue-copy] { min-width:0; display:grid; gap:1px; }
-            #better-loot-tracker-config-panel [data-mooncake-virtual-rival-queue-title-line] { min-width:0; display:flex; align-items:baseline; flex-wrap:wrap; gap:7px; }
-            #better-loot-tracker-config-panel [data-mooncake-virtual-rival-queue-copy] strong { color:#a8edff; font-size:12px; line-height:1.25; }
-            #better-loot-tracker-config-panel [data-mooncake-virtual-rival-queue-quote] { color:rgba(186,222,238,.62); font-size:10px; font-style:italic; line-height:1.25; white-space:nowrap; }
-            #better-loot-tracker-config-panel [data-mooncake-virtual-rival-queue-copy] small { color:rgba(214,231,244,.58); font-size:10px; line-height:1.35; }
-            #better-loot-tracker-config-panel [data-mooncake-virtual-rival-add] { flex:0 0 auto; min-height:28px; cursor:pointer; border:1px solid rgba(91,206,235,.48); border-radius:5px; background:rgba(30,99,124,.52); color:#d9f7ff; padding:4px 8px; font:inherit; font-size:11px; font-weight:850; white-space:nowrap; }
-            #better-loot-tracker-config-panel [data-mooncake-virtual-rival-add]:disabled { cursor:default; opacity:.44; }
-            #better-loot-tracker-config-panel [data-mooncake-virtual-rival-list] { min-width:0; display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,240px)); gap:5px; }
-            #better-loot-tracker-config-panel [data-mooncake-virtual-rival-row] { min-width:0; display:grid; grid-template-columns:18px 42px minmax(0,1fr) auto; align-items:center; gap:5px; min-height:31px; padding:3px 4px; border:1px solid rgba(132,177,204,.20); border-radius:4px; background:rgba(10,16,27,.48); box-sizing:border-box; }
-            #better-loot-tracker-config-panel [data-mooncake-virtual-rival-row][data-mooncake-virtual-rival-dragging] { opacity:.56; border-style:dashed; }
-            #better-loot-tracker-config-panel [data-mooncake-virtual-rival-row][data-mooncake-virtual-rival-drop-target] { border-color:rgba(105,221,255,.8); box-shadow:0 0 0 1px rgba(105,221,255,.18); }
-            #better-loot-tracker-config-panel [data-mooncake-virtual-rival-drag-handle] { width:18px; height:24px; cursor:grab; border:0; border-radius:3px; background:transparent; color:rgba(186,222,238,.7); font:inherit; font-size:15px; line-height:1; padding:0; }
-            #better-loot-tracker-config-panel [data-mooncake-virtual-rival-drag-handle]:active { cursor:grabbing; }
-            #better-loot-tracker-config-panel [data-mooncake-virtual-rival-order] { color:rgba(182,232,247,.82); font-size:10px; font-weight:850; white-space:nowrap; }
-            #better-loot-tracker-config-panel [data-mooncake-virtual-rival-select] { width:100%; min-width:0; min-height:25px; box-sizing:border-box; border:1px solid rgba(123,185,214,.35); border-radius:4px; background:rgba(12,22,34,.9); color:#edf7ff; padding:3px 5px; font:inherit; font-size:11px; font-weight:700; text-overflow:ellipsis; }
-            #better-loot-tracker-config-panel [data-mooncake-virtual-rival-remove] { min-width:28px; min-height:25px; cursor:pointer; border:1px solid rgba(230,110,130,.45); border-radius:4px; background:rgba(112,42,55,.54); color:#ffd7df; padding:3px 6px; font:inherit; font-size:12px; font-weight:900; }
-            #better-loot-tracker-config-panel [data-mooncake-virtual-rival-empty] { padding:4px 2px 1px; color:rgba(214,231,244,.48); font-size:10px; line-height:1.35; }
-            #better-loot-tracker-config-panel [data-mooncake-virtual-profile-section] { padding-top:10px; padding-bottom:7px; }
-            #better-loot-tracker-config-panel [data-mooncake-virtual-profile-section] > [data-mooncake-enhancement-settings-section-heading] p { margin:2px 0 6px; font-size:10px; }
-            #better-loot-tracker-config-panel [data-mooncake-virtual-profile-section] > [data-mooncake-enhancement-settings-section-heading] { padding-right:min(38%,260px); }
-            #better-loot-tracker-config-panel [data-mooncake-virtual-profile-easter-egg] { position:absolute; top:15px; right:0; max-width:min(38%,260px); color:rgba(255,210,109,.86); font-size:11px; font-weight:750; line-height:1.35; text-align:right; overflow-wrap:anywhere; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-donation-grid] { display:grid; grid-template-columns:minmax(228px,.78fr) minmax(320px,1.22fr); grid-template-areas:"qr ranking" "thanks thanks"; align-items:start; gap:16px; padding-top:4px; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-donation-section] [data-mooncake-enhancement-settings-section-heading] p { color:rgba(235,241,255,.86); font-size:14px; font-weight:750; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-donation-qr-section] { grid-area:qr; min-width:0; display:grid; gap:10px; padding:12px; border:1px solid rgba(151,166,217,.22); border-radius:6px; background:rgba(8,12,20,.28); box-sizing:border-box; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-donation-qr-header] { display:grid; gap:2px; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-donation-qr-header] strong { color:#ffd25a; font-size:15px; line-height:1.35; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-donation-qr-header] span { color:rgba(220,228,248,.62); font-size:11px; line-height:1.45; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-donation-qr-list] { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; min-width:0; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-donation-qr] { display:grid; justify-items:center; align-content:start; gap:5px; min-width:0; cursor:zoom-in; border:1px solid rgba(151,166,217,.20); border-radius:5px; background:rgba(8,12,20,.32); color:#ecf2ff; padding:7px; font:inherit; font-size:11px; font-weight:800; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-donation-qr] img { display:block; width:min(128px,100%); height:auto; aspect-ratio:1 / 1; object-fit:contain; border-radius:3px; background:#fff; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-donation-ranking] { grid-area:ranking; min-width:0; min-height:0; display:grid; grid-template-rows:auto minmax(0,1fr); box-sizing:border-box; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-donation-ranking-header] { display:flex; align-items:baseline; justify-content:space-between; gap:12px; color:#edf2ff; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-donation-ranking-header] strong { color:#ffd25a; font-size:16px; line-height:1.35; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-donation-ranking-header] span { color:rgba(220,228,248,.58); font-size:11px; line-height:1.35; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-donation-ranking-controls] { min-width:0; display:flex; align-items:center; justify-content:flex-end; gap:7px; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-donation-ranking-note-status] { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-donation-refresh] { appearance:none; border:1px solid rgba(255,210,90,.48); border-radius:4px; background:rgba(114,79,21,.30); color:#ffe19a; padding:3px 8px; font:inherit; font-size:11px; font-weight:850; line-height:1.25; cursor:pointer; white-space:nowrap; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-donation-refresh]:hover:not(:disabled) { background:rgba(156,110,26,.45); border-color:rgba(255,220,124,.72); }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-donation-refresh]:disabled { cursor:wait; opacity:.58; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-donation-ranking-table] { min-width:0; align-self:start; margin-top:10px; overflow:hidden; border:1px solid rgba(186,143,57,.56); border-radius:6px; background:rgba(39,31,17,.32); box-shadow:inset 0 1px 0 rgba(255,223,137,.08); }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-donation-ranking-row] { min-width:0; display:grid; grid-template-columns:34px minmax(88px,1fr) minmax(0,1.7fr) auto; align-items:center; gap:10px; min-height:42px; padding:7px 11px; box-sizing:border-box; border-top:1px solid rgba(186,143,57,.24); color:rgba(239,244,255,.94); font-size:13px; line-height:1.3; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-donation-ranking-row]:first-child { border-top:0; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-donation-ranking-row="header"] { min-height:34px; background:rgba(28,33,43,.78); color:rgba(232,238,252,.72); font-size:11px; font-weight:800; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-donation-ranking-row="1"] { background:rgba(255,199,74,.045); }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-donation-ranking-row] span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-donation-ranking-name][data-mooncake-enhancement-settings-donation-ranking-name-styled] { position:relative; z-index:1; overflow:visible; text-overflow:clip; color:var(--mooncake-donation-ranking-name-color,inherit); font-weight:var(--mooncake-donation-ranking-name-weight,800); text-shadow:0 0 3px var(--mooncake-donation-ranking-name-glow,transparent),0 0 7px var(--mooncake-donation-ranking-name-glow,transparent); }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-donation-ranking-place] { display:inline-grid; place-items:center; width:25px; height:23px; border:1px solid rgba(255,210,90,.52); border-radius:4px; background:rgba(114,79,21,.30); color:#ffdb72; font-size:11px; font-weight:900; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-donation-ranking-row="header"] [data-mooncake-enhancement-settings-donation-ranking-place] { width:auto; height:auto; border:0; border-radius:0; background:transparent; color:inherit; font-weight:800; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-donation-ranking-amount] { color:#ffd25a; font-size:14px; font-weight:900; white-space:nowrap; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-donation-ranking-row] [data-mooncake-enhancement-settings-donation-ranking-note] { color:rgba(225,232,249,.72); font-size:12px; overflow:visible; text-overflow:clip; white-space:normal; overflow-wrap:anywhere; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-donation-ranking-empty] { display:grid; place-items:center; min-height:88px; color:rgba(220,228,248,.42); font-size:12px; line-height:1.5; text-align:center; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-donation-thanks] { grid-area:thanks; min-width:0; display:grid; grid-template-columns:minmax(120px,156px) minmax(0,1fr); gap:14px; align-items:start; border-top:1px solid rgba(151,166,217,.16); padding:16px 0 5px; box-sizing:border-box; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-donation-thanks-header] { display:grid; gap:3px; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-donation-thanks-header] strong { color:#ffd25a; font-size:15px; line-height:1.35; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-donation-thanks-header] span { color:rgba(220,228,248,.58); font-size:11px; line-height:1.42; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-donation-thanks-list] { display:flex; flex-wrap:wrap; gap:5px 14px; min-width:0; padding-top:1px; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-donation-thanks-item] { color:rgba(232,238,252,.80); font-size:12px; line-height:1.55; overflow-wrap:anywhere; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-debug] [data-mooncake-enhance-debug] { margin-top:0; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-debug], #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-virtual-grid] { max-width:100%; }
-            #better-loot-tracker-config-panel [data-mooncake-order-archive-page] { width:100%; height:100%; min-width:0; min-height:0; display:grid; grid-template-rows:auto minmax(0,1fr); overflow:hidden; isolation:isolate; background:#253149; }
-            #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-tabpanel="archive"] { padding:0; overflow:hidden; }
-            #better-loot-tracker-config-panel [data-mooncake-order-archive-page-header] { display:flex; align-items:center; flex-wrap:wrap; gap:7px 10px; min-height:42px; padding:8px 12px; box-sizing:border-box; border-bottom:1px solid rgba(125,151,219,.22); background:#1f263b; }
-            #better-loot-tracker-config-panel [data-mooncake-order-archive-title] { flex:1 1 250px; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:#edf2ff; font-size:13px; line-height:1.35; }
-            #better-loot-tracker-config-panel [data-mooncake-order-archive-view-tabs] { display:inline-flex; align-items:center; gap:3px; padding:3px; border:1px solid rgba(125,151,219,.26); border-radius:5px; background:rgba(12,17,28,.48); }
-            #better-loot-tracker-config-panel [data-mooncake-order-archive-view-tab] { appearance:none; min-height:26px; padding:3px 8px; border:1px solid transparent; border-radius:3px; background:transparent; color:rgba(220,228,248,.62); font:inherit; font-size:11px; font-weight:800; line-height:1.2; cursor:pointer; white-space:nowrap; }
-            #better-loot-tracker-config-panel [data-mooncake-order-archive-view-tab][aria-selected="true"] { border-color:rgba(119,157,228,.56); background:rgba(67,94,155,.70); color:#edf3ff; }
-            #better-loot-tracker-config-panel [data-mooncake-order-archive-view-tab]:hover { color:#edf3ff; background:rgba(88,112,170,.32); }
-            #better-loot-tracker-config-panel [data-mooncake-order-archive-stats], #better-loot-tracker-config-panel [data-mooncake-order-archive-bytes] { color:rgba(222,231,255,.58); font-size:10px; white-space:nowrap; }
-            #better-loot-tracker-config-panel [data-mooncake-order-archive-limit-label] { display:inline-flex; align-items:center; gap:5px; color:rgba(222,231,255,.64); font-size:10px; white-space:nowrap; }
-            #better-loot-tracker-config-panel [data-mooncake-order-archive-limit] { width:66px; height:27px; box-sizing:border-box; border:1px solid rgba(144,166,235,.34); border-radius:4px; background:rgba(13,18,30,.72); color:#e5edff; padding:2px 4px; text-align:center; font-size:10px; font-weight:700; }
-            #better-loot-tracker-config-panel [data-mooncake-order-archive-page-body] { min-width:0; min-height:0; display:grid; grid-template-columns:170px minmax(0,1fr); overflow:hidden; }
-            #better-loot-tracker-config-panel [data-mooncake-order-archive-page-body][data-mooncake-market-trade-log-page] { display:grid; grid-template-columns:1fr; grid-template-rows:auto minmax(0,1fr); }
-            #better-loot-tracker-config-panel [data-mooncake-market-trade-log-toolbar] { display:flex; align-items:center; flex-wrap:wrap; gap:7px 9px; min-height:42px; padding:7px 12px; box-sizing:border-box; border-bottom:1px solid rgba(125,151,219,.18); background:#182033; }
-            #better-loot-tracker-config-panel [data-mooncake-market-trade-log-toolbar] strong { color:rgba(232,239,255,.88); font-size:12px; white-space:nowrap; }
-            #better-loot-tracker-config-panel [data-mooncake-market-trade-log-stats] { margin-left:auto; color:rgba(222,231,255,.58); font-size:11px; white-space:nowrap; }
-            #better-loot-tracker-config-panel [data-mooncake-market-trade-log-filter] { display:inline-flex; align-items:center; gap:4px; min-width:0; color:rgba(221,230,250,.70); font-size:11px; font-weight:750; white-space:nowrap; }
-            #better-loot-tracker-config-panel [data-mooncake-market-trade-log-filter] > span { color:rgba(221,230,250,.62); }
-            #better-loot-tracker-config-panel [data-mooncake-market-trade-log-search], #better-loot-tracker-config-panel [data-mooncake-market-trade-log-side], #better-loot-tracker-config-panel [data-mooncake-market-trade-log-enhancement], #better-loot-tracker-config-panel [data-mooncake-market-trade-log-item-level], #better-loot-tracker-config-panel [data-mooncake-market-trade-log-start-time], #better-loot-tracker-config-panel [data-mooncake-market-trade-log-end-time] { height:28px; box-sizing:border-box; border:1px solid rgba(144,166,235,.34); border-radius:4px; background:rgba(13,18,30,.72); color:#e5edff; padding:3px 7px; font:inherit; font-size:11px; }
-            #better-loot-tracker-config-panel [data-mooncake-market-trade-log-search] { width:min(220px,34vw); }
-            #better-loot-tracker-config-panel [data-mooncake-market-trade-log-side], #better-loot-tracker-config-panel [data-mooncake-market-trade-log-enhancement], #better-loot-tracker-config-panel [data-mooncake-market-trade-log-item-level] { min-width:68px; }
-            #better-loot-tracker-config-panel [data-mooncake-market-trade-log-date-range] { display:grid; grid-template-columns:auto minmax(132px,1fr) auto minmax(132px,1fr); align-items:center; gap:5px; min-width:0; }
-            #better-loot-tracker-config-panel [data-mooncake-market-trade-log-start-time], #better-loot-tracker-config-panel [data-mooncake-market-trade-log-end-time] { width:148px; min-width:0; color-scheme:dark; }
-            #better-loot-tracker-config-panel [data-mooncake-market-trade-log-date-boundary] { color:rgba(221,230,250,.48); font-size:10px; }
-            #better-loot-tracker-config-panel [data-mooncake-market-trade-log-results] { min-width:0; min-height:0; overflow:auto; padding:9px 12px; box-sizing:border-box; }
-            #better-loot-tracker-config-panel [data-mooncake-market-trade-log-summary] { display:grid; grid-template-columns:minmax(142px,1.35fr) repeat(6,minmax(76px,1fr)); min-width:680px; margin-bottom:8px; overflow:hidden; border:1px solid rgba(125,151,219,.28); border-radius:5px; background:rgba(37,48,78,.50); }
-            #better-loot-tracker-config-panel [data-mooncake-market-trade-log-summary-item] { min-width:0; min-height:49px; display:flex; flex-direction:column; justify-content:center; gap:2px; padding:6px 8px; box-sizing:border-box; border-left:1px solid rgba(125,151,219,.16); font-variant-numeric:tabular-nums; }
-            #better-loot-tracker-config-panel [data-mooncake-market-trade-log-summary-item="item"] { border-left:0; background:rgba(22,29,47,.34); }
-            #better-loot-tracker-config-panel [data-mooncake-market-trade-log-summary-item="item"] strong { color:rgba(232,239,255,.92); font-size:11px; }
-            #better-loot-tracker-config-panel [data-mooncake-market-trade-log-summary-item="item"] span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:rgba(223,232,255,.78); font-size:11px; font-weight:800; }
-            #better-loot-tracker-config-panel [data-mooncake-market-trade-log-summary-item="item"] small, #better-loot-tracker-config-panel [data-mooncake-market-trade-log-summary-label] { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:rgba(211,222,248,.56); font-size:9px; font-weight:700; }
-            #better-loot-tracker-config-panel [data-mooncake-market-trade-log-summary-value] { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; font-weight:850; }
-            #better-loot-tracker-config-panel [data-mooncake-market-trade-log-table] { min-width:680px; overflow:hidden; border:1px solid rgba(125,151,219,.24); border-radius:5px; background:rgba(20,25,38,.45); }
-            #better-loot-tracker-config-panel [data-mooncake-market-trade-log-row] { display:grid; grid-template-columns:minmax(130px,1.1fr) 52px minmax(150px,1.45fr) minmax(52px,.6fr) minmax(92px,.85fr) minmax(112px,1fr); align-items:center; gap:8px; min-height:34px; padding:5px 10px; box-sizing:border-box; border-top:1px solid rgba(125,151,219,.13); color:rgba(225,233,249,.82); font-size:12px; line-height:1.3; }
-            #better-loot-tracker-config-panel [data-mooncake-market-trade-log-row="header"] { min-height:30px; border-top:0; background:rgba(53,62,91,.58); color:rgba(219,229,253,.68); font-size:10px; font-weight:850; }
-            #better-loot-tracker-config-panel [data-mooncake-market-trade-log-cell] { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-variant-numeric:tabular-nums; }
-            #better-loot-tracker-config-panel [data-mooncake-order-archive-list] { min-width:0; overflow:auto; padding:7px; border-right:1px solid rgba(125,151,219,.22); }
-            #better-loot-tracker-config-panel [data-mooncake-order-archive-record] { appearance:none; -webkit-appearance:none; display:block; width:100%; margin:0 0 4px; padding:6px 7px; cursor:pointer; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; border:1px solid rgba(125,151,219,.18); border-radius:4px; background:rgba(33,39,57,.62); color:#dfe8ff; text-align:left; font-size:10px; line-height:15px; transition:none !important; transform:none !important; filter:none !important; box-shadow:none !important; }
-            #better-loot-tracker-config-panel [data-mooncake-order-archive-record-compact-label] { display:none; }
-            #better-loot-tracker-config-panel [data-mooncake-order-archive-record="active"] { border-color:rgba(119,157,228,.48); background:rgba(63,91,142,.62); }
-            #better-loot-tracker-config-panel [data-mooncake-order-archive-record]:hover, #better-loot-tracker-config-panel [data-mooncake-order-archive-record]:active { transform:none !important; filter:none !important; box-shadow:none !important; }
-            #better-loot-tracker-config-panel [data-mooncake-order-archive-record]:not([data-mooncake-order-archive-record="active"]):hover { border-color:rgba(125,151,219,.18) !important; background:rgba(33,39,57,.62) !important; color:#dfe8ff !important; }
-            #better-loot-tracker-config-panel [data-mooncake-order-archive-record="active"]:hover { border-color:rgba(119,157,228,.48) !important; background:rgba(63,91,142,.62) !important; color:#dfe8ff !important; }
-            #better-loot-tracker-config-panel [data-mooncake-order-archive-detail] { min-width:0; overflow:auto; padding:10px 12px; box-sizing:border-box; font-size:12px; }
-            #better-loot-tracker-config-panel [data-mooncake-order-archive-empty] { padding:24px 9px; color:rgba(220,226,240,.48); text-align:center; font-size:12px; line-height:1.55; }
+            ${scope} [data-mooncake-virtual-config-grid-container] { display:grid !important; grid-template-columns:repeat(5,minmax(0,1fr)); gap:8px 10px; align-items:start; min-width:0; }
+            ${scope} [data-mooncake-virtual-config-grid-container] > [data-mooncake-virtual-config-group] { min-width:0; margin:0 !important; }
+            ${scope} [data-mooncake-virtual-config-group="basic"], ${scope} [data-mooncake-virtual-config-group="enhancer"], ${scope} [data-mooncake-virtual-config-group="apparel"], ${scope} [data-mooncake-virtual-config-group="consumables"] { display:contents !important; }
+            ${scope} [data-mooncake-virtual-config-grid-container] [data-mooncake-virtual-config-group] > div { min-width:0; }
+            ${scope} [data-mooncake-virtual-config-grid-container] [data-mooncake-virtual-config-group] label[style*="display: block"] { margin-bottom:2px !important; font-size:11px !important; line-height:1.25; }
+            ${scope} [data-mooncake-virtual-config-grid-container] input:not([type="checkbox"]):not([type="hidden"]), ${scope} [data-mooncake-virtual-config-grid-container] select { min-height:30px; padding:4px 6px !important; box-sizing:border-box; }
+            ${scope} [data-mooncake-virtual-config-group="achievement"] { display:flex; align-items:center; min-height:30px; }
+            ${scope} [data-mooncake-virtual-config-group="achievement"] label { gap:6px !important; font-size:12px; line-height:1.25; }
+            ${scope} [data-mooncake-virtual-config-group="hint"] { align-self:center; color:#64748b; font-size:10px !important; line-height:1.25; text-align:right !important; }
+            ${scope} [data-mooncake-virtual-gear] label { display:block; color:#94a3b8; margin-bottom:2px; font-size:11px; }
+            ${scope} [data-mooncake-virtual-gear] :is(input,select) { width:100%; min-width:0; color:#e2e8f0; border:1px solid #36445d; border-radius:4px; background:#101727; }
+            ${scope} [data-mooncake-gear-pair] { display:grid; grid-template-columns:minmax(0,1fr) 56px; align-items:end; }
+            ${scope} [data-mooncake-gear-pair] label { margin:0 0 2px; color:#b2bfd3; font-size:11px; line-height:1.25; }
+            ${scope} [data-mooncake-gear-pair] label + label { text-align:center; }
+            ${scope} [data-mooncake-gear-pair] :is(input,select) { width:100%; height:30px; font-size:12px; color:#e2e8f0; border:1px solid #40516d; }
+            ${scope} [data-mooncake-gear-pair] select { cursor:pointer; background:#101727; border-radius:5px 0 0 5px; text-overflow:ellipsis; }
+            ${scope} [data-mooncake-gear-pair] input { border-left:0; border-radius:0 5px 5px 0; background:#203047; color:#c6e3ff; font-weight:700; font-variant-numeric:tabular-nums; text-align:right; }
+            @media (pointer:coarse) {
+                ${scope} [data-mooncake-gear-pair] input { text-align:center; }
+            }
+            ${scope} [data-mooncake-gear-pair] input:disabled { opacity:.55; }
+            ${scope} [data-mooncake-gear-pair] :focus-visible { outline:2px solid #91bbff; outline-offset:-2px; }
+            ${scope} [data-mooncake-talisman-editor] { grid-column:1/-1; min-width:0; border-top:1px solid #303949; padding-top:8px; }
+            ${scope} [data-mooncake-talisman-editor] summary { cursor:pointer; font-size:13px; color:#e2e8f0; overflow-wrap:anywhere; }
+            ${scope} [data-mooncake-talisman-summary] { font-size:11px; color:#98dccc; margin-left:6px; }
+            ${scope} [data-mooncake-talisman-warning] { font-size:11px; color:#ffcd79; margin-left:6px; }
+            ${scope} [data-mooncake-talisman-grid] { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,235px),1fr)); gap:12px; margin-top:8px; }
+            ${scope} [data-mooncake-stone]:not([hidden]) { min-width:0; display:grid; grid-template-columns:minmax(0,1fr) 62px; gap:4px; }
+            ${scope} [data-mooncake-stone] strong { grid-column:1/-1; font-size:12px; color:#cbd5e1; }
+            ${scope} [data-mooncake-stone] select:disabled { opacity:.5; }
+            ${scope} [data-mooncake-virtual-gear][hidden], ${scope} [data-mooncake-stone][hidden] { display:none !important; }
+            ${scope} [data-mooncake-virtual-community-buff] { grid-column:auto; display:flex; align-items:center; flex-wrap:wrap; gap:5px 12px; min-width:0; min-height:30px; margin:0 !important; }
+            ${scope} [data-mooncake-virtual-community-buff-title] { display:inline; margin:0; color:#b8c6df; font-size:12px; font-weight:800; white-space:nowrap; }
+            ${scope} [data-mooncake-virtual-community-buff-controls] { display:flex; align-items:center; flex-wrap:wrap; gap:5px 9px; min-width:0; }
+            ${scope} [data-mooncake-virtual-community-buff-follow] { display:inline-flex; align-items:center; gap:5px; min-height:30px; color:#e7edf9; font-size:11px; font-weight:750; white-space:nowrap; cursor:pointer; }
+            ${scope} [data-mooncake-virtual-community-buff-follow] input { width:16px; height:16px; margin:0; accent-color:#6f86e8; }
+            ${scope} [data-mooncake-virtual-community-buff-level] { display:inline-flex; align-items:center; gap:5px; min-height:30px; color:rgba(220,228,248,.72); font-size:11px; font-weight:700; white-space:nowrap; }
+            ${scope} [data-mooncake-virtual-community-buff-level] input { width:54px; min-width:0; box-sizing:border-box; padding:4px 5px; border:1px solid rgba(148,163,184,.24); border-radius:4px; background:rgba(30,41,59,.80); color:#e2e8f0; font:inherit; text-align:center; }
+            ${scope} [data-mooncake-virtual-community-buff-level] input:disabled { cursor:not-allowed; opacity:.52; }
+            ${scope} [data-mooncake-virtual-community-buff-summary] { min-width:0; color:rgba(157,226,197,.92); font-size:10px; font-weight:750; white-space:nowrap; }
+            ${scope} [data-mooncake-virtual-community-buff-hint] { display:none; }
+            ${scope} [data-mooncake-virtual-equipment-preset] { display:grid; grid-template-columns:110px minmax(0,1fr); gap:4px 10px; align-items:center; min-width:0; padding:0 0 8px; margin:0 0 7px; border-bottom:1px solid rgba(151,166,217,.13); }
+            ${scope} [data-mooncake-virtual-equipment-preset-copy] { min-width:0; display:grid; gap:2px; }
+            ${scope} [data-mooncake-virtual-equipment-preset-copy] strong { color:#f1f4fe; font-size:12px; line-height:1.25; }
+            ${scope} [data-mooncake-virtual-equipment-preset-copy] small { display:none; }
+            ${scope} [data-mooncake-virtual-equipment-preset-controls] { min-width:0; display:grid; grid-template-columns:minmax(160px,1.1fr) minmax(150px,.8fr) auto auto; gap:6px; }
+            ${scope} [data-mooncake-virtual-equipment-preset-select] { grid-column:auto; min-width:0; min-height:31px; box-sizing:border-box; border:1px solid rgba(151,171,236,.33); border-radius:5px; background:rgba(9,13,23,.72); color:#edf2ff; padding:4px 6px; font-size:11px; font-weight:700; }
+            ${scope} [data-mooncake-virtual-equipment-preset-name] { min-width:0; min-height:31px; box-sizing:border-box; border:1px solid rgba(151,171,236,.33); border-radius:5px; background:rgba(9,13,23,.72); color:#edf2ff; padding:4px 6px; font:inherit; font-size:11px; font-weight:650; }
+            ${scope} [data-mooncake-virtual-equipment-preset-save], ${scope} [data-mooncake-virtual-equipment-preset-delete] { cursor:pointer; min-height:31px; border:1px solid rgba(151,171,236,.42); border-radius:5px; background:rgba(65,78,125,.70); color:#edf2ff; padding:4px 8px; font-size:11px; font-weight:800; white-space:nowrap; }
+            ${scope} [data-mooncake-virtual-equipment-preset-delete] { border-color:rgba(235,115,133,.48); background:rgba(119,47,60,.62); }
+            ${scope} [data-mooncake-virtual-equipment-preset-save]:disabled, ${scope} [data-mooncake-virtual-equipment-preset-delete]:disabled { cursor:default; opacity:.48; }
+            ${scope} [data-mooncake-virtual-equipment-preset-status] { grid-column:1 / -1; min-width:0; color:rgba(175,233,203,.88); font-size:10px; line-height:1.25; }
+            ${scope} [data-mooncake-virtual-rival-queue] { min-width:0; display:grid; gap:6px; margin:0 0 8px; padding:8px 9px; border:1px solid rgba(93,193,226,.28); border-radius:6px; background:rgba(16,39,55,.28); box-shadow:inset 0 1px 0 rgba(152,232,255,.06); }
+            ${scope} [data-mooncake-virtual-rival-queue-header] { min-width:0; display:flex; align-items:center; justify-content:space-between; gap:10px; }
+            ${scope} [data-mooncake-virtual-rival-queue-copy] { min-width:0; display:grid; gap:1px; }
+            ${scope} [data-mooncake-virtual-rival-queue-title-line] { min-width:0; display:flex; align-items:baseline; flex-wrap:wrap; gap:7px; }
+            ${scope} [data-mooncake-virtual-rival-queue-copy] strong { color:#a8edff; font-size:12px; line-height:1.25; }
+            ${scope} [data-mooncake-virtual-rival-queue-quote] { color:rgba(186,222,238,.62); font-size:10px; font-style:italic; line-height:1.25; white-space:nowrap; }
+            ${scope} [data-mooncake-virtual-rival-queue-copy] small { color:rgba(214,231,244,.58); font-size:10px; line-height:1.35; }
+            ${scope} [data-mooncake-virtual-rival-add] { flex:0 0 auto; min-height:28px; cursor:pointer; border:1px solid rgba(91,206,235,.48); border-radius:5px; background:rgba(30,99,124,.52); color:#d9f7ff; padding:4px 8px; font:inherit; font-size:11px; font-weight:850; white-space:nowrap; }
+            ${scope} [data-mooncake-virtual-rival-add]:disabled { cursor:default; opacity:.44; }
+            ${scope} [data-mooncake-virtual-rival-list] { min-width:0; display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,240px)); gap:5px; }
+            ${scope} [data-mooncake-virtual-rival-row] { min-width:0; display:grid; grid-template-columns:18px 42px minmax(0,1fr) auto; align-items:center; gap:5px; min-height:31px; padding:3px 4px; border:1px solid rgba(132,177,204,.20); border-radius:4px; background:rgba(10,16,27,.48); box-sizing:border-box; }
+            ${scope} [data-mooncake-virtual-rival-row][data-mooncake-virtual-rival-dragging] { opacity:.56; border-style:dashed; }
+            ${scope} [data-mooncake-virtual-rival-row][data-mooncake-virtual-rival-drop-target] { border-color:rgba(105,221,255,.8); box-shadow:0 0 0 1px rgba(105,221,255,.18); }
+            ${scope} [data-mooncake-virtual-rival-drag-handle] { width:18px; height:24px; cursor:grab; border:0; border-radius:3px; background:transparent; color:rgba(186,222,238,.7); font:inherit; font-size:15px; line-height:1; padding:0; }
+            ${scope} [data-mooncake-virtual-rival-drag-handle]:active { cursor:grabbing; }
+            ${scope} [data-mooncake-virtual-rival-order] { color:rgba(182,232,247,.82); font-size:10px; font-weight:850; white-space:nowrap; }
+            ${scope} [data-mooncake-virtual-rival-select] { width:100%; min-width:0; min-height:25px; box-sizing:border-box; border:1px solid rgba(123,185,214,.35); border-radius:4px; background:rgba(12,22,34,.9); color:#edf7ff; padding:3px 5px; font:inherit; font-size:11px; font-weight:700; text-overflow:ellipsis; }
+            ${scope} [data-mooncake-virtual-rival-remove] { min-width:28px; min-height:25px; cursor:pointer; border:1px solid rgba(230,110,130,.45); border-radius:4px; background:rgba(112,42,55,.54); color:#ffd7df; padding:3px 6px; font:inherit; font-size:12px; font-weight:900; }
+            ${scope} [data-mooncake-virtual-rival-empty] { padding:4px 2px 1px; color:rgba(214,231,244,.48); font-size:10px; line-height:1.35; }
+            ${scope} [data-mooncake-virtual-profile-section] { padding-top:10px; padding-bottom:7px; }
+            ${scope} [data-mooncake-virtual-profile-section] > [data-mooncake-enhancement-settings-section-heading] p { margin:2px 0 6px; font-size:10px; }
+            ${scope} [data-mooncake-virtual-profile-section] > [data-mooncake-enhancement-settings-section-heading] { padding-right:min(38%,260px); }
+            ${scope} [data-mooncake-virtual-profile-easter-egg] { position:absolute; top:15px; right:0; max-width:min(38%,260px); color:rgba(255,210,109,.86); font-size:11px; font-weight:750; line-height:1.35; text-align:right; overflow-wrap:anywhere; }
+            ${scope} [data-mooncake-enhancement-settings-donation-grid] { display:grid; grid-template-columns:minmax(228px,.78fr) minmax(320px,1.22fr); grid-template-areas:"qr ranking" "thanks thanks"; align-items:start; gap:16px; padding-top:4px; }
+            ${scope} [data-mooncake-enhancement-settings-donation-section] [data-mooncake-enhancement-settings-section-heading] p { color:rgba(235,241,255,.86); font-size:14px; font-weight:750; }
+            ${scope} [data-mooncake-enhancement-settings-donation-qr-section] { grid-area:qr; min-width:0; display:grid; gap:10px; padding:12px; border:1px solid rgba(151,166,217,.22); border-radius:6px; background:rgba(8,12,20,.28); box-sizing:border-box; }
+            ${scope} [data-mooncake-enhancement-settings-donation-qr-header] { display:grid; gap:2px; }
+            ${scope} [data-mooncake-enhancement-settings-donation-qr-header] strong { color:#ffd25a; font-size:15px; line-height:1.35; }
+            ${scope} [data-mooncake-enhancement-settings-donation-qr-header] span { color:rgba(220,228,248,.62); font-size:11px; line-height:1.45; }
+            ${scope} [data-mooncake-enhancement-settings-donation-qr-list] { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; min-width:0; }
+            ${scope} [data-mooncake-enhancement-settings-donation-qr] { display:grid; justify-items:center; align-content:start; gap:5px; min-width:0; cursor:zoom-in; border:1px solid rgba(151,166,217,.20); border-radius:5px; background:rgba(8,12,20,.32); color:#ecf2ff; padding:7px; font:inherit; font-size:11px; font-weight:800; }
+            ${scope} [data-mooncake-enhancement-settings-donation-qr] img { display:block; width:min(128px,100%); height:auto; aspect-ratio:1 / 1; object-fit:contain; border-radius:3px; background:#fff; }
+            ${scope} [data-mooncake-enhancement-settings-donation-ranking] { grid-area:ranking; min-width:0; min-height:0; display:grid; grid-template-rows:auto minmax(0,1fr); box-sizing:border-box; }
+            ${scope} [data-mooncake-enhancement-settings-donation-ranking-header] { display:flex; align-items:baseline; justify-content:space-between; gap:12px; color:#edf2ff; }
+            ${scope} [data-mooncake-enhancement-settings-donation-ranking-header] strong { color:#ffd25a; font-size:16px; line-height:1.35; }
+            ${scope} [data-mooncake-enhancement-settings-donation-ranking-header] span { color:rgba(220,228,248,.58); font-size:11px; line-height:1.35; }
+            ${scope} [data-mooncake-enhancement-settings-donation-ranking-controls] { min-width:0; display:flex; align-items:center; justify-content:flex-end; gap:7px; }
+            ${scope} [data-mooncake-enhancement-settings-donation-ranking-note-status] { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+            ${scope} [data-mooncake-enhancement-settings-donation-refresh] { appearance:none; border:1px solid rgba(255,210,90,.48); border-radius:4px; background:rgba(114,79,21,.30); color:#ffe19a; padding:3px 8px; font:inherit; font-size:11px; font-weight:850; line-height:1.25; cursor:pointer; white-space:nowrap; }
+            ${scope} [data-mooncake-enhancement-settings-donation-refresh]:hover:not(:disabled) { background:rgba(156,110,26,.45); border-color:rgba(255,220,124,.72); }
+            ${scope} [data-mooncake-enhancement-settings-donation-refresh]:disabled { cursor:wait; opacity:.58; }
+            ${scope} [data-mooncake-enhancement-settings-donation-ranking-table] { min-width:0; align-self:start; margin-top:10px; overflow:hidden; border:1px solid rgba(186,143,57,.56); border-radius:6px; background:rgba(39,31,17,.32); box-shadow:inset 0 1px 0 rgba(255,223,137,.08); }
+            ${scope} [data-mooncake-enhancement-settings-donation-ranking-row] { min-width:0; display:grid; grid-template-columns:34px minmax(88px,1fr) minmax(0,1.7fr) auto; align-items:center; gap:10px; min-height:42px; padding:7px 11px; box-sizing:border-box; border-top:1px solid rgba(186,143,57,.24); color:rgba(239,244,255,.94); font-size:13px; line-height:1.3; }
+            ${scope} [data-mooncake-enhancement-settings-donation-ranking-row]:first-child { border-top:0; }
+            ${scope} [data-mooncake-enhancement-settings-donation-ranking-row="header"] { min-height:34px; background:rgba(28,33,43,.78); color:rgba(232,238,252,.72); font-size:11px; font-weight:800; }
+            ${scope} [data-mooncake-enhancement-settings-donation-ranking-row="1"] { background:rgba(255,199,74,.045); }
+            ${scope} [data-mooncake-enhancement-settings-donation-ranking-row] span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+            ${scope} [data-mooncake-enhancement-settings-donation-ranking-name][data-mooncake-enhancement-settings-donation-ranking-name-styled] { position:relative; z-index:1; overflow:visible; text-overflow:clip; color:var(--mooncake-donation-ranking-name-color,inherit); font-weight:var(--mooncake-donation-ranking-name-weight,800); text-shadow:0 0 3px var(--mooncake-donation-ranking-name-glow,transparent),0 0 7px var(--mooncake-donation-ranking-name-glow,transparent); }
+            ${scope} [data-mooncake-enhancement-settings-donation-ranking-place] { display:inline-grid; place-items:center; width:25px; height:23px; border:1px solid rgba(255,210,90,.52); border-radius:4px; background:rgba(114,79,21,.30); color:#ffdb72; font-size:11px; font-weight:900; }
+            ${scope} [data-mooncake-enhancement-settings-donation-ranking-row="header"] [data-mooncake-enhancement-settings-donation-ranking-place] { width:auto; height:auto; border:0; border-radius:0; background:transparent; color:inherit; font-weight:800; }
+            ${scope} [data-mooncake-enhancement-settings-donation-ranking-amount] { color:#ffd25a; font-size:14px; font-weight:900; white-space:nowrap; }
+            ${scope} [data-mooncake-enhancement-settings-donation-ranking-row] [data-mooncake-enhancement-settings-donation-ranking-note] { color:rgba(225,232,249,.72); font-size:12px; overflow:visible; text-overflow:clip; white-space:normal; overflow-wrap:anywhere; }
+            ${scope} [data-mooncake-enhancement-settings-donation-ranking-empty] { display:grid; place-items:center; min-height:88px; color:rgba(220,228,248,.42); font-size:12px; line-height:1.5; text-align:center; }
+            ${scope} [data-mooncake-enhancement-settings-donation-thanks] { grid-area:thanks; min-width:0; display:grid; grid-template-columns:minmax(120px,156px) minmax(0,1fr); gap:14px; align-items:start; border-top:1px solid rgba(151,166,217,.16); padding:16px 0 5px; box-sizing:border-box; }
+            ${scope} [data-mooncake-enhancement-settings-donation-thanks-header] { display:grid; gap:3px; }
+            ${scope} [data-mooncake-enhancement-settings-donation-thanks-header] strong { color:#ffd25a; font-size:15px; line-height:1.35; }
+            ${scope} [data-mooncake-enhancement-settings-donation-thanks-header] span { color:rgba(220,228,248,.58); font-size:11px; line-height:1.42; }
+            ${scope} [data-mooncake-enhancement-settings-donation-thanks-list] { display:flex; flex-wrap:wrap; gap:5px 14px; min-width:0; padding-top:1px; }
+            ${scope} [data-mooncake-enhancement-settings-donation-thanks-item] { color:rgba(232,238,252,.80); font-size:12px; line-height:1.55; overflow-wrap:anywhere; }
+            ${scope} [data-mooncake-enhancement-settings-debug] [data-mooncake-enhance-debug] { margin-top:0; }
+            ${scope} [data-mooncake-enhancement-settings-debug], ${scope} [data-mooncake-enhancement-settings-virtual-grid] { max-width:100%; }
+            ${scope} [data-mooncake-order-archive-page] { width:100%; height:100%; min-width:0; min-height:0; display:grid; grid-template-rows:auto minmax(0,1fr); overflow:hidden; isolation:isolate; background:#253149; }
+            ${scope} [data-mooncake-enhancement-settings-tabpanel="archive"] { padding:0; overflow:hidden; }
+            ${scope} [data-mooncake-order-archive-page-header] { display:flex; align-items:center; flex-wrap:wrap; gap:7px 10px; min-height:42px; padding:8px 12px; box-sizing:border-box; border-bottom:1px solid rgba(125,151,219,.22); background:#1f263b; }
+            ${scope} [data-mooncake-order-archive-title] { flex:1 1 250px; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:#edf2ff; font-size:13px; line-height:1.35; }
+            ${scope} [data-mooncake-order-archive-view-tabs] { display:inline-flex; align-items:center; gap:3px; padding:3px; border:1px solid rgba(125,151,219,.26); border-radius:5px; background:rgba(12,17,28,.48); }
+            ${scope} [data-mooncake-order-archive-view-tab] { appearance:none; min-height:26px; padding:3px 8px; border:1px solid transparent; border-radius:3px; background:transparent; color:rgba(220,228,248,.62); font:inherit; font-size:11px; font-weight:800; line-height:1.2; cursor:pointer; white-space:nowrap; }
+            ${scope} [data-mooncake-order-archive-view-tab][aria-selected="true"] { border-color:rgba(119,157,228,.56); background:rgba(67,94,155,.70); color:#edf3ff; }
+            ${scope} [data-mooncake-order-archive-view-tab]:hover { color:#edf3ff; background:rgba(88,112,170,.32); }
+            ${scope} [data-mooncake-order-archive-stats], ${scope} [data-mooncake-order-archive-bytes] { color:rgba(222,231,255,.58); font-size:10px; white-space:nowrap; }
+            ${scope} [data-mooncake-order-archive-limit-label] { display:inline-flex; align-items:center; gap:5px; color:rgba(222,231,255,.64); font-size:10px; white-space:nowrap; }
+            ${scope} [data-mooncake-order-archive-limit] { width:66px; height:27px; box-sizing:border-box; border:1px solid rgba(144,166,235,.34); border-radius:4px; background:rgba(13,18,30,.72); color:#e5edff; padding:2px 4px; text-align:center; font-size:10px; font-weight:700; }
+            ${scope} [data-mooncake-order-archive-page-body] { min-width:0; min-height:0; display:grid; grid-template-columns:170px minmax(0,1fr); overflow:hidden; }
+            ${scope} [data-mooncake-order-archive-page-body][data-mooncake-market-trade-log-page] { display:grid; grid-template-columns:1fr; grid-template-rows:auto minmax(0,1fr); }
+            ${scope} [data-mooncake-market-trade-log-toolbar] { display:flex; align-items:center; flex-wrap:wrap; gap:7px 9px; min-height:42px; padding:7px 12px; box-sizing:border-box; border-bottom:1px solid rgba(125,151,219,.18); background:#182033; }
+            ${scope} [data-mooncake-market-trade-log-toolbar] strong { color:rgba(232,239,255,.88); font-size:12px; white-space:nowrap; }
+            ${scope} [data-mooncake-market-trade-log-stats] { margin-left:auto; color:rgba(222,231,255,.58); font-size:11px; white-space:nowrap; }
+            ${scope} [data-mooncake-market-trade-log-filter] { display:inline-flex; align-items:center; gap:4px; min-width:0; color:rgba(221,230,250,.70); font-size:11px; font-weight:750; white-space:nowrap; }
+            ${scope} [data-mooncake-market-trade-log-filter] > span { color:rgba(221,230,250,.62); }
+            ${scope} [data-mooncake-market-trade-log-search], ${scope} [data-mooncake-market-trade-log-side], ${scope} [data-mooncake-market-trade-log-enhancement], ${scope} [data-mooncake-market-trade-log-item-level], ${scope} [data-mooncake-market-trade-log-start-time], ${scope} [data-mooncake-market-trade-log-end-time] { height:28px; box-sizing:border-box; border:1px solid rgba(144,166,235,.34); border-radius:4px; background:rgba(13,18,30,.72); color:#e5edff; padding:3px 7px; font:inherit; font-size:11px; }
+            ${scope} [data-mooncake-market-trade-log-search] { width:min(220px,34vw); }
+            ${scope} [data-mooncake-market-trade-log-side], ${scope} [data-mooncake-market-trade-log-enhancement], ${scope} [data-mooncake-market-trade-log-item-level] { min-width:68px; }
+            ${scope} [data-mooncake-market-trade-log-date-range] { display:grid; grid-template-columns:auto minmax(132px,1fr) auto minmax(132px,1fr); align-items:center; gap:5px; min-width:0; }
+            ${scope} [data-mooncake-market-trade-log-start-time], ${scope} [data-mooncake-market-trade-log-end-time] { width:148px; min-width:0; color-scheme:dark; }
+            ${scope} [data-mooncake-market-trade-log-date-boundary] { color:rgba(221,230,250,.48); font-size:10px; }
+            ${scope} [data-mooncake-market-trade-log-results] { min-width:0; min-height:0; overflow:auto; padding:9px 12px; box-sizing:border-box; }
+            ${scope} [data-mooncake-market-trade-log-summary] { display:grid; grid-template-columns:minmax(142px,1.35fr) repeat(6,minmax(76px,1fr)); min-width:680px; margin-bottom:8px; overflow:hidden; border:1px solid rgba(125,151,219,.28); border-radius:5px; background:rgba(37,48,78,.50); }
+            ${scope} [data-mooncake-market-trade-log-summary-item] { min-width:0; min-height:49px; display:flex; flex-direction:column; justify-content:center; gap:2px; padding:6px 8px; box-sizing:border-box; border-left:1px solid rgba(125,151,219,.16); font-variant-numeric:tabular-nums; }
+            ${scope} [data-mooncake-market-trade-log-summary-item="item"] { border-left:0; background:rgba(22,29,47,.34); }
+            ${scope} [data-mooncake-market-trade-log-summary-item="item"] strong { color:rgba(232,239,255,.92); font-size:11px; }
+            ${scope} [data-mooncake-market-trade-log-summary-item="item"] span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:rgba(223,232,255,.78); font-size:11px; font-weight:800; }
+            ${scope} [data-mooncake-market-trade-log-summary-item="item"] small, ${scope} [data-mooncake-market-trade-log-summary-label] { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:rgba(211,222,248,.56); font-size:9px; font-weight:700; }
+            ${scope} [data-mooncake-market-trade-log-summary-value] { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; font-weight:850; }
+            ${scope} [data-mooncake-market-trade-log-table] { min-width:680px; overflow:hidden; border:1px solid rgba(125,151,219,.24); border-radius:5px; background:rgba(20,25,38,.45); }
+            ${scope} [data-mooncake-market-trade-log-row] { display:grid; grid-template-columns:minmax(130px,1.1fr) 52px minmax(150px,1.45fr) minmax(52px,.6fr) minmax(92px,.85fr) minmax(112px,1fr); align-items:center; gap:8px; min-height:34px; padding:5px 10px; box-sizing:border-box; border-top:1px solid rgba(125,151,219,.13); color:rgba(225,233,249,.82); font-size:12px; line-height:1.3; }
+            ${scope} [data-mooncake-market-trade-log-row="header"] { min-height:30px; border-top:0; background:rgba(53,62,91,.58); color:rgba(219,229,253,.68); font-size:10px; font-weight:850; }
+            ${scope} [data-mooncake-market-trade-log-cell] { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-variant-numeric:tabular-nums; }
+            ${scope} [data-mooncake-order-archive-list] { min-width:0; overflow:auto; padding:7px; border-right:1px solid rgba(125,151,219,.22); }
+            ${scope} [data-mooncake-order-archive-record] { appearance:none; -webkit-appearance:none; display:block; width:100%; margin:0 0 4px; padding:6px 7px; cursor:pointer; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; border:1px solid rgba(125,151,219,.18); border-radius:4px; background:rgba(33,39,57,.62); color:#dfe8ff; text-align:left; font-size:10px; line-height:15px; transition:none !important; transform:none !important; filter:none !important; box-shadow:none !important; }
+            ${scope} [data-mooncake-order-archive-record-compact-label] { display:none; }
+            ${scope} [data-mooncake-order-archive-record="active"] { border-color:rgba(119,157,228,.48); background:rgba(63,91,142,.62); }
+            ${scope} [data-mooncake-order-archive-record]:hover, ${scope} [data-mooncake-order-archive-record]:active { transform:none !important; filter:none !important; box-shadow:none !important; }
+            ${scope} [data-mooncake-order-archive-record]:not([data-mooncake-order-archive-record="active"]):hover { border-color:rgba(125,151,219,.18) !important; background:rgba(33,39,57,.62) !important; color:#dfe8ff !important; }
+            ${scope} [data-mooncake-order-archive-record="active"]:hover { border-color:rgba(119,157,228,.48) !important; background:rgba(63,91,142,.62) !important; color:#dfe8ff !important; }
+            ${scope} [data-mooncake-order-archive-detail] { min-width:0; overflow:auto; padding:10px 12px; box-sizing:border-box; font-size:12px; }
+            ${scope} [data-mooncake-order-archive-empty] { padding:24px 9px; color:rgba(220,226,240,.48); text-align:center; font-size:12px; line-height:1.55; }
             @media (max-width:480px) {
-                #better-loot-tracker-config-panel [data-mooncake-virtual-equipment-preset] { grid-template-columns:1fr; }
-                #better-loot-tracker-config-panel [data-mooncake-virtual-equipment-preset-controls] { grid-template-columns:minmax(0,1fr) auto auto; }
-                #better-loot-tracker-config-panel [data-mooncake-virtual-rival-queue-header] { align-items:flex-start; }
-                #better-loot-tracker-config-panel [data-mooncake-virtual-rival-list] { grid-template-columns:1fr; }
-                #better-loot-tracker-config-panel [data-mooncake-virtual-rival-row] { grid-template-columns:18px 42px minmax(0,1fr) auto; gap:4px; }
-                #better-loot-tracker-config-panel [data-mooncake-virtual-community-buff-summary] { flex-basis:100%; white-space:normal; }
-                #better-loot-tracker-config-panel [data-mooncake-virtual-profile-section] > [data-mooncake-enhancement-settings-section-heading] { padding-right:0; }
-                #better-loot-tracker-config-panel [data-mooncake-virtual-profile-easter-egg] { position:static; max-width:none; margin:-1px 0 7px; text-align:right; }
+                ${scope} [data-mooncake-virtual-equipment-preset] { grid-template-columns:1fr; }
+                ${scope} [data-mooncake-virtual-equipment-preset-controls] { grid-template-columns:minmax(0,1fr) auto auto; }
+                ${scope} [data-mooncake-virtual-rival-queue-header] { align-items:flex-start; }
+                ${scope} [data-mooncake-virtual-rival-list] { grid-template-columns:1fr; }
+                ${scope} [data-mooncake-virtual-rival-row] { grid-template-columns:18px 42px minmax(0,1fr) auto; gap:4px; }
+                ${scope} [data-mooncake-virtual-community-buff-summary] { flex-basis:100%; white-space:normal; }
+                ${scope} [data-mooncake-virtual-profile-section] > [data-mooncake-enhancement-settings-section-heading] { padding-right:0; }
+                ${scope} [data-mooncake-virtual-profile-easter-egg] { position:static; max-width:none; margin:-1px 0 7px; text-align:right; }
             }
-            @media (max-width:860px) {
-                #better-loot-tracker-config-panel [data-mooncake-virtual-config-grid-container] { grid-template-columns:repeat(2,minmax(0,1fr)); }
-                #better-loot-tracker-config-panel [data-mooncake-virtual-config-group="cape"], #better-loot-tracker-config-panel [data-mooncake-virtual-config-group="achievement"] { grid-column:1 / -1; }
-                #better-loot-tracker-config-panel [data-mooncake-virtual-guild-shrine] { grid-column:1 / -1; }
-                #better-loot-tracker-config-panel [data-mooncake-virtual-config-group="hint"] { display:none; }
-                #better-loot-tracker-config-panel [data-mooncake-virtual-equipment-preset-controls] { grid-template-columns:minmax(150px,1fr) minmax(135px,.8fr) auto auto; }
+            @media (min-width:1021px) and (max-width:1180px) {
+                ${scope} [data-mooncake-virtual-config-grid-container] { grid-template-columns:repeat(4,minmax(0,1fr)) minmax(0,.64fr); }
+                ${scope} [data-mooncake-gear-pair] { grid-template-columns:minmax(0,1fr) 50px; }
+                ${scope} [data-mooncake-gear-pair] select { font-size:11px; }
             }
-            @media (max-width:680px) {
-                #better-loot-tracker-config-panel [data-mooncake-virtual-config-grid-container] { grid-template-columns:1fr; gap:8px; }
-                #better-loot-tracker-config-panel [data-mooncake-virtual-config-group="basic"], #better-loot-tracker-config-panel [data-mooncake-virtual-config-group="enhancer"], #better-loot-tracker-config-panel [data-mooncake-virtual-config-group="apparel"], #better-loot-tracker-config-panel [data-mooncake-virtual-config-group="consumables"] { display:grid !important; grid-template-columns:1fr !important; gap:7px !important; }
-                #better-loot-tracker-config-panel [data-mooncake-virtual-config-group="cape"], #better-loot-tracker-config-panel [data-mooncake-virtual-config-group="achievement"] { grid-column:auto; }
-                #better-loot-tracker-config-panel [data-mooncake-virtual-equipment-preset] { grid-template-columns:1fr; }
-                #better-loot-tracker-config-panel [data-mooncake-virtual-equipment-preset-controls] { grid-template-columns:minmax(0,1fr) auto auto; }
-                #better-loot-tracker-config-panel [data-mooncake-virtual-equipment-preset-select] { grid-column:1 / -1; }
-                #better-loot-tracker-config-panel [data-mooncake-virtual-config-group="hint"] { display:block; text-align:left !important; }
+            @media (max-width:1020px) {
+                ${scope} [data-mooncake-virtual-config-grid-container] { grid-template-columns:repeat(2,minmax(0,1fr)); }
+                ${scope} [data-mooncake-virtual-config-group="basic"] { display:grid !important; grid-template-columns:repeat(2,minmax(0,1fr)) !important; gap:10px !important; }
+                ${scope} [data-mooncake-virtual-pouch] { grid-column:1/-1; }
+                ${scope} [data-mooncake-virtual-config-group="hint"] { display:none; }
+                ${scope} [data-mooncake-virtual-equipment-preset-controls] { grid-template-columns:minmax(150px,1fr) minmax(135px,.8fr) auto auto; }
             }
             @media (max-width:680px) {
-                #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-donation-grid] { grid-template-areas:"qr" "ranking" "thanks"; gap:12px; }
-                #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-donation-thanks] { grid-template-columns:1fr; gap:7px; padding-top:13px; }
+                ${scope} [data-mooncake-virtual-config-grid-container] { grid-template-columns:1fr; gap:8px; }
+                ${scope} [data-mooncake-virtual-config-group="basic"], ${scope} [data-mooncake-virtual-config-group="enhancer"], ${scope} [data-mooncake-virtual-config-group="apparel"], ${scope} [data-mooncake-virtual-config-group="consumables"] { display:grid !important; grid-template-columns:1fr !important; gap:7px !important; }
+                ${scope} [data-mooncake-virtual-equipment-preset] { grid-template-columns:1fr; }
+                ${scope} [data-mooncake-virtual-equipment-preset-controls] { grid-template-columns:minmax(0,1fr) auto auto; }
+                ${scope} [data-mooncake-virtual-equipment-preset-select] { grid-column:1 / -1; }
+                ${scope} [data-mooncake-virtual-config-group="hint"] { display:block; text-align:left !important; }
+            }
+            @media (max-width:680px) {
+                ${scope} [data-mooncake-enhancement-settings-donation-grid] { grid-template-areas:"qr" "ranking" "thanks"; gap:12px; }
+                ${scope} [data-mooncake-enhancement-settings-donation-thanks] { grid-template-columns:1fr; gap:7px; padding-top:13px; }
             }
             @media (min-width:1180px) {
-                #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-dialog] { width:min(1220px,100%); }
-                #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-tabpanel="settings"] { grid-template-columns:repeat(3,minmax(0,1fr)); grid-template-areas:"transfer transfer transfer" "market listings chat" "market enhance enhance" "quote quote quote"; column-gap:18px; }
-                #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-group="enhance"] [data-mooncake-enhancement-settings-rows] { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); grid-template-areas:"lazy base-cost" "route base-cost" "standard-hourly inventory" "protection anti-suicide-enhancement" "anti-suicide-alchemy buff" "style reminder" "reminder-level ."; column-gap:18px; }
-                #better-loot-tracker-config-panel [data-mooncake-settings-enhance-row="lazy"] { grid-area:lazy; border-top:0; }
-                #better-loot-tracker-config-panel [data-mooncake-settings-enhance-row="inventory"] { grid-area:inventory; border-top:0; }
-                #better-loot-tracker-config-panel [data-mooncake-settings-enhance-row="route"] { grid-area:route; border-top:0; }
-                #better-loot-tracker-config-panel [data-mooncake-settings-enhance-row="standard-hourly"] { grid-area:standard-hourly; }
-                #better-loot-tracker-config-panel [data-mooncake-settings-enhance-row="protection"] { grid-area:protection; }
-                #better-loot-tracker-config-panel [data-mooncake-settings-enhance-row="anti-suicide-enhancement"] { grid-area:anti-suicide-enhancement; }
-                #better-loot-tracker-config-panel [data-mooncake-settings-enhance-row="anti-suicide-alchemy"] { grid-area:anti-suicide-alchemy; }
-                #better-loot-tracker-config-panel [data-mooncake-settings-enhance-row="buff"] { grid-area:buff; }
-                #better-loot-tracker-config-panel [data-mooncake-settings-enhance-row="style"] { grid-area:style; }
-                #better-loot-tracker-config-panel [data-mooncake-settings-enhance-row="reminder"] { grid-area:reminder; }
-                #better-loot-tracker-config-panel [data-mooncake-settings-enhance-row="reminder-level"] { grid-area:reminder-level; }
-                #better-loot-tracker-config-panel [data-mooncake-settings-enhance-row="base-cost"] { grid-area:base-cost; border-top:0; }
-                #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-group="enhance"] [data-mooncake-enhancement-settings-row-control] { min-width:0; gap:6px; }
-                #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-group="enhance"] [data-mooncake-enhancement-settings-command] { flex:0 0 auto; }
-                #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-section] { padding:10px 0; }
-                #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-section-heading] p { margin:3px 0 6px; line-height:1.32; }
-                #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-row] { min-height:40px; padding:5px 0; gap:8px; }
-                #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-row-copy] strong { font-size:12px; }
-                #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-row-copy] small { font-size:10px; line-height:1.28; }
+                ${scope} [data-mooncake-enhancement-settings-dialog] { width:min(1220px,100%); }
+                ${scope} [data-mooncake-enhancement-settings-tabpanel="settings"] { grid-template-columns:repeat(3,minmax(0,1fr)); grid-template-areas:"transfer transfer transfer" "market listings chat" "market enhance enhance" "quote quote quote"; column-gap:18px; }
+                ${scope} [data-mooncake-enhancement-settings-group="enhance"] [data-mooncake-enhancement-settings-rows] { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); grid-template-areas:"lazy base-cost" "route base-cost" "standard-hourly inventory" "protection queue-next" "style buff" "reminder reminder-level"; column-gap:18px; }
+                ${scope} [data-mooncake-settings-enhance-row="lazy"] { grid-area:lazy; border-top:0; }
+                ${scope} [data-mooncake-settings-enhance-row="inventory"] { grid-area:inventory; border-top:0; }
+                ${scope} [data-mooncake-settings-enhance-row="route"] { grid-area:route; border-top:0; }
+                ${scope} [data-mooncake-settings-enhance-row="standard-hourly"] { grid-area:standard-hourly; }
+                ${scope} [data-mooncake-settings-enhance-row="protection"] { grid-area:protection; }
+                ${scope} [data-mooncake-settings-enhance-row="queue-next"] { grid-area:queue-next; }
+                ${scope} [data-mooncake-settings-enhance-row="buff"] { grid-area:buff; }
+                ${scope} [data-mooncake-settings-enhance-row="style"] { grid-area:style; }
+                ${scope} [data-mooncake-settings-enhance-row="reminder"] { grid-area:reminder; }
+                ${scope} [data-mooncake-settings-enhance-row="reminder-level"] { grid-area:reminder-level; }
+                ${scope} [data-mooncake-settings-enhance-row="base-cost"] { grid-area:base-cost; border-top:0; }
+                ${scope} [data-mooncake-enhancement-settings-group="enhance"] [data-mooncake-enhancement-settings-row-control] { min-width:0; gap:6px; }
+                ${scope} [data-mooncake-enhancement-settings-group="enhance"] [data-mooncake-enhancement-settings-command] { flex:0 0 auto; }
+                ${scope} [data-mooncake-enhancement-settings-section] { padding:10px 0; }
+                ${scope} [data-mooncake-enhancement-settings-section-heading] p { margin:3px 0 6px; line-height:1.32; }
+                ${scope} [data-mooncake-enhancement-settings-row] { min-height:40px; padding:5px 0; gap:8px; }
+                ${scope} [data-mooncake-enhancement-settings-row-copy] strong { font-size:12px; }
+                ${scope} [data-mooncake-enhancement-settings-row-copy] small { font-size:10px; line-height:1.28; }
             }
             @media (min-width:1320px) {
-                #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-dialog] { width:min(1420px,100%); }
-                #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-tabpanel="settings"] { grid-template-columns:repeat(4,minmax(0,1fr)); grid-template-areas:"transfer transfer transfer transfer" "market market listings chat" "enhance enhance enhance enhance" "quote quote quote quote"; column-gap:18px; }
-                #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-group="market"] [data-mooncake-enhancement-settings-rows] { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); align-items:start; column-gap:16px; }
-                #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-group="enhance"] [data-mooncake-enhancement-settings-rows] { grid-template-columns:repeat(3,minmax(0,1fr)); grid-template-areas:"lazy inventory base-cost" "route protection base-cost" "standard-hourly anti-suicide-enhancement queue-next" "style anti-suicide-alchemy buff" "reminder reminder-level ."; column-gap:16px; }
-                #better-loot-tracker-config-panel [data-mooncake-settings-enhance-row="queue-next"] { grid-area:queue-next; border-top:0; }
-                #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-section] { padding:8px 0; }
-                #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-section-heading] p { margin:2px 0 5px; }
-                #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-row] { min-height:36px; padding:4px 0; gap:7px; }
-                #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-easter-egg] { margin:6px 0 0; padding:6px 9px 0; font-size:11px; line-height:1.4; }
+                ${scope} [data-mooncake-enhancement-settings-dialog] { width:min(1420px,100%); }
+                ${scope} [data-mooncake-enhancement-settings-tabpanel="settings"] { grid-template-columns:repeat(4,minmax(0,1fr)); grid-template-areas:"transfer transfer transfer transfer" "market market listings chat" "enhance enhance enhance enhance" "quote quote quote quote"; column-gap:18px; }
+                ${scope} [data-mooncake-enhancement-settings-group="market"] [data-mooncake-enhancement-settings-rows] { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); align-items:start; column-gap:16px; }
+                ${scope} [data-mooncake-enhancement-settings-group="enhance"] [data-mooncake-enhancement-settings-rows] { grid-template-columns:repeat(3,minmax(0,1fr)); grid-template-areas:"lazy inventory base-cost" "route protection base-cost" "standard-hourly buff queue-next" "style reminder reminder-level"; column-gap:16px; }
+                ${scope} [data-mooncake-enhancement-settings-section] { padding:8px 0; }
+                ${scope} [data-mooncake-enhancement-settings-section-heading] p { margin:2px 0 5px; }
+                ${scope} [data-mooncake-enhancement-settings-row] { min-height:36px; padding:4px 0; gap:7px; }
+                ${scope} [data-mooncake-enhancement-settings-easter-egg] { margin:6px 0 0; padding:6px 9px 0; font-size:11px; line-height:1.4; }
             }
             @media (max-width:860px) {
                 /* A bare 1fr track inherits the transfer row's intrinsic width. */
-                #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-tabpanel="settings"] { grid-template-columns:minmax(0,1fr); grid-template-areas:"transfer" "market" "listings" "chat" "enhance" "quote"; }
+                ${scope} [data-mooncake-enhancement-settings-tabpanel="settings"] { grid-template-columns:minmax(0,1fr); grid-template-areas:"transfer" "market" "listings" "chat" "enhance" "quote"; }
             }
-            @media (max-width:680px) { #better-loot-tracker-config-panel { padding:max(8px,env(safe-area-inset-top)) max(8px,env(safe-area-inset-right)) max(8px,env(safe-area-inset-bottom)) max(8px,env(safe-area-inset-left)) !important; } #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-dialog] { height:100%; max-height:100%; border-radius:6px; } #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-chrome] { padding-left:8px; } #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-tablist] { display:flex; overflow-x:auto; overscroll-behavior-x:contain; scrollbar-width:thin; } #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-tab] { flex:0 0 auto; min-width:104px; } #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-tabpanel] { padding:0 14px 14px; } #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-tabpanel="archive"] { padding:0; } #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-tabpanel="settings"] { grid-template-columns:minmax(0,1fr); } #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-section="wide"] { grid-column:auto; } #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-field-grid], #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-donation-grid] { grid-template-columns:1fr; } #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-column-grid] { grid-template-columns:repeat(2,minmax(0,1fr)); } #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-virtual-grid] { grid-template-columns:1fr !important; } #better-loot-tracker-config-panel [data-mooncake-order-archive-page-body] { grid-template-columns:1fr; grid-template-rows:minmax(96px,28%) minmax(0,1fr); } #better-loot-tracker-config-panel [data-mooncake-order-archive-page-body][data-mooncake-market-trade-log-page] { grid-template-rows:auto minmax(0,1fr); } #better-loot-tracker-config-panel [data-mooncake-market-trade-log-toolbar] { gap:6px; padding:6px 8px; } #better-loot-tracker-config-panel [data-mooncake-market-trade-log-toolbar] strong { display:none; } #better-loot-tracker-config-panel [data-mooncake-market-trade-log-stats] { flex:1 1 120px; margin-right:0; } #better-loot-tracker-config-panel [data-mooncake-market-trade-log-search] { flex:1 1 150px; width:auto; min-width:0; } #better-loot-tracker-config-panel [data-mooncake-market-trade-log-side] { flex:0 0 64px; min-width:64px; } #better-loot-tracker-config-panel [data-mooncake-market-trade-log-results] { padding:7px; } #better-loot-tracker-config-panel [data-mooncake-market-trade-log-table] { min-width:640px; } #better-loot-tracker-config-panel [data-mooncake-market-trade-log-row] { grid-template-columns:112px 48px minmax(130px,1.35fr) 46px 82px 94px; gap:6px; min-height:31px; padding:5px 7px; font-size:11px; } #better-loot-tracker-config-panel [data-mooncake-order-archive-list] { display:grid; grid-auto-flow:column; grid-auto-columns:minmax(136px,42vw); align-content:start; overflow-x:auto; overflow-y:hidden; padding:7px; border-right:0; border-bottom:1px solid rgba(125,151,219,.22); } #better-loot-tracker-config-panel [data-mooncake-order-archive-record] { margin:0 4px 0 0; } }
+            @media (max-width:680px) { ${scope} { padding:max(8px,env(safe-area-inset-top)) max(8px,env(safe-area-inset-right)) max(8px,env(safe-area-inset-bottom)) max(8px,env(safe-area-inset-left)) !important; } ${scope} [data-mooncake-enhancement-settings-dialog] { height:100%; max-height:100%; border-radius:6px; } ${scope} [data-mooncake-enhancement-settings-chrome] { padding-left:8px; } ${scope} [data-mooncake-enhancement-settings-tablist] { display:flex; overflow-x:auto; overscroll-behavior-x:contain; scrollbar-width:thin; } ${scope} [data-mooncake-enhancement-settings-tab] { flex:0 0 auto; min-width:104px; } ${scope} [data-mooncake-enhancement-settings-tabpanel] { padding:0 14px 14px; } ${scope} [data-mooncake-enhancement-settings-tabpanel="archive"] { padding:0; } ${scope} [data-mooncake-enhancement-settings-tabpanel="settings"] { grid-template-columns:minmax(0,1fr); } ${scope} [data-mooncake-enhancement-settings-section="wide"] { grid-column:auto; } ${scope} [data-mooncake-enhancement-settings-field-grid], ${scope} [data-mooncake-enhancement-settings-donation-grid] { grid-template-columns:1fr; } ${scope} [data-mooncake-enhancement-settings-column-grid] { grid-template-columns:repeat(2,minmax(0,1fr)); } ${scope} [data-mooncake-enhancement-settings-virtual-grid] { grid-template-columns:1fr !important; } ${scope} [data-mooncake-order-archive-page-body] { grid-template-columns:1fr; grid-template-rows:minmax(96px,28%) minmax(0,1fr); } ${scope} [data-mooncake-order-archive-page-body][data-mooncake-market-trade-log-page] { grid-template-rows:auto minmax(0,1fr); } ${scope} [data-mooncake-market-trade-log-toolbar] { gap:6px; padding:6px 8px; } ${scope} [data-mooncake-market-trade-log-toolbar] strong { display:none; } ${scope} [data-mooncake-market-trade-log-stats] { flex:1 1 120px; margin-right:0; } ${scope} [data-mooncake-market-trade-log-search] { flex:1 1 150px; width:auto; min-width:0; } ${scope} [data-mooncake-market-trade-log-side] { flex:0 0 64px; min-width:64px; } ${scope} [data-mooncake-market-trade-log-results] { padding:7px; } ${scope} [data-mooncake-market-trade-log-table] { min-width:640px; } ${scope} [data-mooncake-market-trade-log-row] { grid-template-columns:112px 48px minmax(130px,1.35fr) 46px 82px 94px; gap:6px; min-height:31px; padding:5px 7px; font-size:11px; } ${scope} [data-mooncake-order-archive-list] { display:grid; grid-auto-flow:column; grid-auto-columns:minmax(136px,42vw); align-content:start; overflow-x:auto; overflow-y:hidden; padding:7px; border-right:0; border-bottom:1px solid rgba(125,151,219,.22); } ${scope} [data-mooncake-order-archive-record] { margin:0 4px 0 0; } }
             @media (max-width:680px) {
-                #better-loot-tracker-config-panel [data-mooncake-market-trade-log-toolbar] { align-items:stretch; }
-                #better-loot-tracker-config-panel [data-mooncake-market-trade-log-filter="name"] { flex:1 1 100%; }
-                #better-loot-tracker-config-panel [data-mooncake-market-trade-log-filter="name"] [data-mooncake-market-trade-log-search] { flex:1 1 auto; width:auto; min-width:0; }
-                #better-loot-tracker-config-panel [data-mooncake-market-trade-log-filter="date-range"] { flex:1 1 100%; }
-                #better-loot-tracker-config-panel [data-mooncake-market-trade-log-filter="date-range"] [data-mooncake-market-trade-log-date-range] { flex:1 1 auto; grid-template-columns:auto minmax(0,1fr) auto minmax(0,1fr); }
-                #better-loot-tracker-config-panel [data-mooncake-market-trade-log-start-time], #better-loot-tracker-config-panel [data-mooncake-market-trade-log-end-time] { width:100%; }
-                #better-loot-tracker-config-panel [data-mooncake-market-trade-log-filter="enhancement"], #better-loot-tracker-config-panel [data-mooncake-market-trade-log-filter="item-level"], #better-loot-tracker-config-panel [data-mooncake-market-trade-log-filter="side"] { flex:1 1 118px; }
-                #better-loot-tracker-config-panel [data-mooncake-market-trade-log-filter="enhancement"] select, #better-loot-tracker-config-panel [data-mooncake-market-trade-log-filter="item-level"] select, #better-loot-tracker-config-panel [data-mooncake-market-trade-log-filter="side"] select { flex:1 1 auto; width:0; min-width:0; }
-                #better-loot-tracker-config-panel [data-mooncake-market-trade-log-stats] { flex:1 0 100%; order:2; margin-left:0; }
-                #better-loot-tracker-config-panel [data-mooncake-order-archive-page-body] { grid-template-rows:64px minmax(0,1fr); }
-                #better-loot-tracker-config-panel [data-mooncake-order-archive-list] { grid-auto-columns:minmax(88px,calc((100vw - 24px) / 3)); align-content:stretch; padding:6px; gap:4px; }
-                #better-loot-tracker-config-panel [data-mooncake-order-archive-record] { display:grid; place-items:center; min-height:40px; margin:0; padding:4px 5px; text-align:center; font-size:10px; line-height:13px; }
-                #better-loot-tracker-config-panel [data-mooncake-order-archive-record-full-label] { display:none; }
-                #better-loot-tracker-config-panel [data-mooncake-order-archive-record-compact-label] { display:block; }
-                #better-loot-tracker-config-panel [data-mooncake-order-archive-detail] { padding:7px 8px; }
-                #better-loot-tracker-config-panel [data-mooncake-order-archive-detail-meta] { gap:6px !important; margin-bottom:6px !important; font-size:10px !important; }
-                #better-loot-tracker-config-panel [data-mooncake-order-archive-sides] { grid-template-columns:repeat(2,minmax(0,1fr)) !important; gap:6px !important; }
-                #better-loot-tracker-config-panel [data-mooncake-order-archive-side] { font-size:10px !important; }
-                #better-loot-tracker-config-panel [data-mooncake-order-archive-side-title] { margin-bottom:0 !important; font-size:10px !important; line-height:15px !important; }
-                #better-loot-tracker-config-panel [data-mooncake-order-archive-side-header], #better-loot-tracker-config-panel [data-mooncake-order-archive-side-row] { grid-template-columns:minmax(28px,.64fr) minmax(46px,1fr) minmax(45px,1.02fr) !important; gap:3px !important; min-height:18px !important; padding:2px 0 !important; font-size:10px !important; line-height:14px !important; }
+                ${scope} [data-mooncake-market-trade-log-toolbar] { align-items:stretch; }
+                ${scope} [data-mooncake-market-trade-log-filter="name"] { flex:1 1 100%; }
+                ${scope} [data-mooncake-market-trade-log-filter="name"] [data-mooncake-market-trade-log-search] { flex:1 1 auto; width:auto; min-width:0; }
+                ${scope} [data-mooncake-market-trade-log-filter="date-range"] { flex:1 1 100%; }
+                ${scope} [data-mooncake-market-trade-log-filter="date-range"] [data-mooncake-market-trade-log-date-range] { flex:1 1 auto; grid-template-columns:auto minmax(0,1fr) auto minmax(0,1fr); }
+                ${scope} [data-mooncake-market-trade-log-start-time], ${scope} [data-mooncake-market-trade-log-end-time] { width:100%; }
+                ${scope} [data-mooncake-market-trade-log-filter="enhancement"], ${scope} [data-mooncake-market-trade-log-filter="item-level"], ${scope} [data-mooncake-market-trade-log-filter="side"] { flex:1 1 118px; }
+                ${scope} [data-mooncake-market-trade-log-filter="enhancement"] select, ${scope} [data-mooncake-market-trade-log-filter="item-level"] select, ${scope} [data-mooncake-market-trade-log-filter="side"] select { flex:1 1 auto; width:0; min-width:0; }
+                ${scope} [data-mooncake-market-trade-log-stats] { flex:1 0 100%; order:2; margin-left:0; }
+                ${scope} [data-mooncake-order-archive-page-body] { grid-template-rows:64px minmax(0,1fr); }
+                ${scope} [data-mooncake-order-archive-list] { grid-auto-columns:minmax(88px,calc((100vw - 24px) / 3)); align-content:stretch; padding:6px; gap:4px; }
+                ${scope} [data-mooncake-order-archive-record] { display:grid; place-items:center; min-height:40px; margin:0; padding:4px 5px; text-align:center; font-size:10px; line-height:13px; }
+                ${scope} [data-mooncake-order-archive-record-full-label] { display:none; }
+                ${scope} [data-mooncake-order-archive-record-compact-label] { display:block; }
+                ${scope} [data-mooncake-order-archive-detail] { padding:7px 8px; }
+                ${scope} [data-mooncake-order-archive-detail-meta] { gap:6px !important; margin-bottom:6px !important; font-size:10px !important; }
+                ${scope} [data-mooncake-order-archive-sides] { grid-template-columns:repeat(2,minmax(0,1fr)) !important; gap:6px !important; }
+                ${scope} [data-mooncake-order-archive-side] { font-size:10px !important; }
+                ${scope} [data-mooncake-order-archive-side-title] { margin-bottom:0 !important; font-size:10px !important; line-height:15px !important; }
+                ${scope} [data-mooncake-order-archive-side-header], ${scope} [data-mooncake-order-archive-side-row] { grid-template-columns:minmax(28px,.64fr) minmax(46px,1fr) minmax(45px,1.02fr) !important; gap:3px !important; min-height:18px !important; padding:2px 0 !important; font-size:10px !important; line-height:14px !important; }
             }
-            @media (max-width:520px) { #better-loot-tracker-config-panel [data-mooncake-hourly-wage-color-profile-popover] { right:0; left:auto; width:min(292px,calc(100vw - 52px)); } }
+            @media (max-width:520px) { ${scope} [data-mooncake-hourly-wage-color-profile-popover] { right:0; left:auto; width:min(292px,calc(100vw - 52px)); } }
             @media (max-width:480px) {
-                #better-loot-tracker-config-panel { padding:max(4px,env(safe-area-inset-top)) max(4px,env(safe-area-inset-right)) max(4px,env(safe-area-inset-bottom)) max(4px,env(safe-area-inset-left)) !important; }
-                #better-loot-tracker-config-panel [data-mooncake-market-trade-log-filter="date-range"] { flex-direction:column; align-items:stretch; }
-                #better-loot-tracker-config-panel [data-mooncake-market-trade-log-filter="date-range"] [data-mooncake-market-trade-log-date-range] { grid-template-columns:auto minmax(0,1fr); gap:4px 6px; }
-                #better-loot-tracker-config-panel [data-mooncake-market-trade-log-start-time], #better-loot-tracker-config-panel [data-mooncake-market-trade-log-end-time] { height:34px; font-size:16px; }
-                #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-dialog] { height:100%; max-height:100%; border-radius:4px; }
-                #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-tabpanel] { padding:0 10px 12px; }
-                #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-tabpanel="archive"] { padding:0; }
-                #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-donation-ranking-header] { align-items:center; gap:7px; }
-                #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-donation-ranking-controls] { gap:5px; }
-                #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-donation-ranking-note-status] { max-width:126px; }
-                #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-donation-refresh] { padding:3px 6px; }
-                #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-donation-ranking-row] { grid-template-columns:26px minmax(62px,.85fr) minmax(0,1.45fr) auto; gap:5px; padding:7px 8px; font-size:12px; }
-                #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-donation-ranking-note] { font-size:11px; }
-                #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-donation-qr-section] { padding:10px; }
-                #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-donation-qr] img { width:min(106px,100%); }
-                #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-donation-thanks-list] { gap:4px 10px; }
-                #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-donation-thanks-item] { font-size:11px; }
-                #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-section] { padding:12px 0; }
-                #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-easter-egg] { margin-top:12px; padding:8px 6px 2px; font-size:11px; }
-                #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-row-kind="command"], #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-row-kind="select"], #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-row-kind="text-input"] { grid-template-columns:minmax(0,1fr); align-items:stretch; gap:8px; }
-                #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-row-kind="text-input"] [data-mooncake-enhancement-settings-field] { width:100% !important; min-height:42px; }
-                #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-row-kind="command"] [data-mooncake-enhancement-settings-command], #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-row-kind="select"] [data-mooncake-enhancement-settings-select] { width:100%; min-height:42px; }
-                #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-toggle-state] { display:none; }
-                #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-debug] { overflow-x:auto; overscroll-behavior-x:contain; }
-                #better-loot-tracker-config-panel [data-mooncake-order-archive-title] { flex-basis:100%; }
-                #better-loot-tracker-config-panel [data-mooncake-order-archive-sides] { grid-template-columns:repeat(2,minmax(0,1fr)) !important; gap:5px !important; }
+                ${scope} { padding:max(4px,env(safe-area-inset-top)) max(4px,env(safe-area-inset-right)) max(4px,env(safe-area-inset-bottom)) max(4px,env(safe-area-inset-left)) !important; }
+                ${scope} [data-mooncake-market-trade-log-filter="date-range"] { flex-direction:column; align-items:stretch; }
+                ${scope} [data-mooncake-market-trade-log-filter="date-range"] [data-mooncake-market-trade-log-date-range] { grid-template-columns:auto minmax(0,1fr); gap:4px 6px; }
+                ${scope} [data-mooncake-market-trade-log-start-time], ${scope} [data-mooncake-market-trade-log-end-time] { height:34px; font-size:16px; }
+                ${scope} [data-mooncake-enhancement-settings-dialog] { height:100%; max-height:100%; border-radius:4px; }
+                ${scope} [data-mooncake-enhancement-settings-tabpanel] { padding:0 10px 12px; }
+                ${scope} [data-mooncake-enhancement-settings-tabpanel="archive"] { padding:0; }
+                ${scope} [data-mooncake-enhancement-settings-donation-ranking-header] { align-items:center; gap:7px; }
+                ${scope} [data-mooncake-enhancement-settings-donation-ranking-controls] { gap:5px; }
+                ${scope} [data-mooncake-enhancement-settings-donation-ranking-note-status] { max-width:126px; }
+                ${scope} [data-mooncake-enhancement-settings-donation-refresh] { padding:3px 6px; }
+                ${scope} [data-mooncake-enhancement-settings-donation-ranking-row] { grid-template-columns:26px minmax(62px,.85fr) minmax(0,1.45fr) auto; gap:5px; padding:7px 8px; font-size:12px; }
+                ${scope} [data-mooncake-enhancement-settings-donation-ranking-note] { font-size:11px; }
+                ${scope} [data-mooncake-enhancement-settings-donation-qr-section] { padding:10px; }
+                ${scope} [data-mooncake-enhancement-settings-donation-qr] img { width:min(106px,100%); }
+                ${scope} [data-mooncake-enhancement-settings-donation-thanks-list] { gap:4px 10px; }
+                ${scope} [data-mooncake-enhancement-settings-donation-thanks-item] { font-size:11px; }
+                ${scope} [data-mooncake-enhancement-settings-section] { padding:12px 0; }
+                ${scope} [data-mooncake-enhancement-settings-easter-egg] { margin-top:12px; padding:8px 6px 2px; font-size:11px; }
+                ${scope} [data-mooncake-enhancement-settings-row-kind="command"], ${scope} [data-mooncake-enhancement-settings-row-kind="select"], ${scope} [data-mooncake-enhancement-settings-row-kind="text-input"] { grid-template-columns:minmax(0,1fr); align-items:stretch; gap:8px; }
+                ${scope} [data-mooncake-enhancement-settings-row-kind="text-input"] [data-mooncake-enhancement-settings-field] { width:100% !important; min-height:42px; }
+                ${scope} [data-mooncake-enhancement-settings-row-kind="command"] [data-mooncake-enhancement-settings-command], ${scope} [data-mooncake-enhancement-settings-row-kind="select"] [data-mooncake-enhancement-settings-select] { width:100%; min-height:42px; }
+                ${scope} [data-mooncake-enhancement-settings-toggle-state] { display:none; }
+                ${scope} [data-mooncake-enhancement-settings-debug] { overflow-x:auto; overscroll-behavior-x:contain; }
+                ${scope} [data-mooncake-order-archive-title] { flex-basis:100%; }
+                ${scope} [data-mooncake-order-archive-sides] { grid-template-columns:repeat(2,minmax(0,1fr)) !important; gap:5px !important; }
             }
             @media (max-height:520px) and (orientation:landscape) {
-                #better-loot-tracker-config-panel [data-mooncake-enhancement-settings-tab] { min-height:38px; padding-top:5px; padding-bottom:5px; }
+                ${scope} [data-mooncake-enhancement-settings-tab] { min-height:38px; padding-top:5px; padding-bottom:5px; }
             }
         `;
         const dialog = document.createElement('div');
@@ -45505,53 +45394,21 @@
         market.section.setAttribute('data-mooncake-enhancement-settings-group', 'market');
         const listings = mooncakeCreateEnhancementSettingsSection(isZH ? '我的挂单' : 'My listings', isZH ? '管理、记录与定价。' : 'Manage, archive, and price your listings.');
         listings.section.setAttribute('data-mooncake-enhancement-settings-group', 'listings');
-        const orderTargetHourlyInput = document.createElement('input');
-        orderTargetHourlyInput.type = 'number';
-        orderTargetHourlyInput.min = String(MOONCAKE_ORDER_TARGET_HOURLY_MIN_M);
-        orderTargetHourlyInput.max = String(MOONCAKE_ORDER_TARGET_HOURLY_MAX_M);
-        orderTargetHourlyInput.step = '0.1';
-        orderTargetHourlyInput.inputMode = 'decimal';
-        orderTargetHourlyInput.value = String(mooncakeGetOrderTargetHourlyM());
-        orderTargetHourlyInput.setAttribute(MOONCAKE_ORDER_TARGET_HOURLY_INPUT_ATTR, '1');
-        orderTargetHourlyInput.setAttribute('aria-label', isZH ? '挂单目标工时费，单位 M/h' : 'Listing target hourly wage in M/h');
-        mooncakeBindNonNegativeHourlyInput(orderTargetHourlyInput);
-        const commitOrderTargetHourly = () => {
-            if (!mooncakeSetOrderTargetHourlyM(orderTargetHourlyInput.value)) {
-                orderTargetHourlyInput.value = String(mooncakeGetOrderTargetHourlyM());
-            }
-        };
-        orderTargetHourlyInput.addEventListener('change', commitOrderTargetHourly);
-        orderTargetHourlyInput.addEventListener('keydown', event => {
-            if (event.key !== 'Enter') return;
-            event.preventDefault();
-            commitOrderTargetHourly();
-        });
+        const orderTargetHourlyInput = mooncakeCreateSettingsHourlyInput(
+            MOONCAKE_ORDER_TARGET_HOURLY_INPUT_ATTR,
+            isZH ? '挂单目标工时费，单位 M/h' : 'Listing target hourly wage in M/h',
+            mooncakeGetOrderTargetHourlyM, mooncakeSetOrderTargetHourlyM
+        );
         const orderTargetHourlyRow = mooncakeCreateEnhancementSettingsHourlyInputRow(
             isZH ? '挂单目标' : 'Listing target',
             isZH ? '挂牌填价和强化行情参考高亮使用。' : 'Used for listing prices and enhancement market-reference emphasis.',
             orderTargetHourlyInput
         );
-        const myListingsTargetHourlyInput = document.createElement('input');
-        myListingsTargetHourlyInput.type = 'number';
-        myListingsTargetHourlyInput.min = String(MOONCAKE_ORDER_TARGET_HOURLY_MIN_M);
-        myListingsTargetHourlyInput.max = String(MOONCAKE_ORDER_TARGET_HOURLY_MAX_M);
-        myListingsTargetHourlyInput.step = '0.1';
-        myListingsTargetHourlyInput.inputMode = 'decimal';
-        myListingsTargetHourlyInput.value = String(mooncakeGetMyListingsTargetHourlyM());
-        myListingsTargetHourlyInput.setAttribute(MOONCAKE_MY_LISTINGS_TARGET_SETTINGS_INPUT_ATTR, '1');
-        myListingsTargetHourlyInput.setAttribute('aria-label', isZH ? '扣扣目标工时费，单位 M/h' : 'Undercut target hourly wage in M/h');
-        mooncakeBindNonNegativeHourlyInput(myListingsTargetHourlyInput);
-        const commitMyListingsTargetHourly = () => {
-            if (!mooncakeSetMyListingsTargetHourlyM(myListingsTargetHourlyInput.value)) {
-                myListingsTargetHourlyInput.value = String(mooncakeGetMyListingsTargetHourlyM());
-            }
-        };
-        myListingsTargetHourlyInput.addEventListener('change', commitMyListingsTargetHourly);
-        myListingsTargetHourlyInput.addEventListener('keydown', event => {
-            if (event.key !== 'Enter') return;
-            event.preventDefault();
-            commitMyListingsTargetHourly();
-        });
+        const myListingsTargetHourlyInput = mooncakeCreateSettingsHourlyInput(
+            MOONCAKE_MY_LISTINGS_TARGET_SETTINGS_INPUT_ATTR,
+            isZH ? '扣扣目标工时费，单位 M/h' : 'Undercut target hourly wage in M/h',
+            mooncakeGetMyListingsTargetHourlyM, mooncakeSetMyListingsTargetHourlyM
+        );
         const myListingsTargetHourlyRow = mooncakeCreateEnhancementSettingsHourlyInputRow(
             isZH ? '扣扣目标' : 'Undercut target',
             isZH ? '独立时使用；否则跟随挂单目标。' : 'Used independently; otherwise follows the listing target.',
@@ -45559,7 +45416,6 @@
         );
         const jumpLevel = document.createElement('select');
         jumpLevel.setAttribute('data-mooncake-material-equipment-level', '1');
-        jumpLevel.setAttribute('data-mooncake-settings-jump-dependent', '1');
         jumpLevel.setAttribute('aria-label', isZH ? '生活装备默认强化等级' : 'Default skilling equipment enhancement level');
         Array.from({ length: 21 }, (_, level) => {
             const option = document.createElement('option');
@@ -45578,21 +45434,10 @@
         marketLevelJumpSequenceInput.inputMode = 'text';
         marketLevelJumpSequenceInput.autocomplete = 'off';
         marketLevelJumpSequenceInput.spellcheck = false;
-        marketLevelJumpSequenceInput.value = mooncakeGetMarketLevelJumpSequenceText();
         marketLevelJumpSequenceInput.placeholder = '0,5,7,10,12';
         marketLevelJumpSequenceInput.setAttribute('data-mooncake-market-level-jump-sequence', '1');
         marketLevelJumpSequenceInput.setAttribute('aria-label', isZH ? '市场快捷等级序列' : 'Marketplace quick level sequence');
-        const commitMarketLevelJumpSequence = () => {
-            if (!mooncakeSetMarketLevelJumpSequence(marketLevelJumpSequenceInput.value)) {
-                marketLevelJumpSequenceInput.value = mooncakeGetMarketLevelJumpSequenceText();
-            }
-        };
-        marketLevelJumpSequenceInput.addEventListener('change', commitMarketLevelJumpSequence);
-        marketLevelJumpSequenceInput.addEventListener('keydown', event => {
-            if (event.key !== 'Enter') return;
-            event.preventDefault();
-            commitMarketLevelJumpSequence();
-        });
+        mooncakeBindSettingsInput(marketLevelJumpSequenceInput, mooncakeGetMarketLevelJumpSequenceText, mooncakeSetMarketLevelJumpSequence);
         const marketLevelJumpSequenceRow = mooncakeCreateEnhancementSettingsTextInputRow(
             isZH ? '快捷等级' : 'Quick levels',
             isZH
@@ -45607,25 +45452,14 @@
         recentMarketNavigationLimitInput.max = String(MOONCAKE_RECENT_MARKET_NAV_MAX_LIMIT);
         recentMarketNavigationLimitInput.step = '1';
         recentMarketNavigationLimitInput.inputMode = 'numeric';
-        recentMarketNavigationLimitInput.value = String(mooncakeGetRecentMarketNavigationLimit());
         recentMarketNavigationLimitInput.setAttribute(MOONCAKE_RECENT_MARKET_NAV_LIMIT_INPUT_ATTR, '1');
         recentMarketNavigationLimitInput.setAttribute('aria-label', isZH ? '最近访问市场物品保留数量' : 'Number of recent market items to keep');
-        const commitRecentMarketNavigationLimit = () => {
-            if (!mooncakeSetRecentMarketNavigationLimit(recentMarketNavigationLimitInput.value)) {
-                recentMarketNavigationLimitInput.value = String(mooncakeGetRecentMarketNavigationLimit());
-            }
-        };
-        recentMarketNavigationLimitInput.addEventListener('change', commitRecentMarketNavigationLimit);
-        recentMarketNavigationLimitInput.addEventListener('keydown', event => {
-            if (event.key !== 'Enter') return;
-            event.preventDefault();
-            commitRecentMarketNavigationLimit();
-        });
+        mooncakeBindSettingsInput(recentMarketNavigationLimitInput, mooncakeGetRecentMarketNavigationLimit, mooncakeSetRecentMarketNavigationLimit);
         const recentMarketNavigationLimitRow = mooncakeCreateEnhancementSettingsTextInputRow(
             isZH ? '最近访问数量' : 'Recent item count',
             isZH
-                ? `快捷导航保留最近访问的市场物品，范围 ${MOONCAKE_RECENT_MARKET_NAV_MIN_LIMIT}–${MOONCAKE_RECENT_MARKET_NAV_MAX_LIMIT}，默认 ${MOONCAKE_RECENT_MARKET_NAV_DEFAULT_LIMIT}。`
-                : `Keep recently opened market items for quick navigation (${MOONCAKE_RECENT_MARKET_NAV_MIN_LIMIT}-${MOONCAKE_RECENT_MARKET_NAV_MAX_LIMIT}; default ${MOONCAKE_RECENT_MARKET_NAV_DEFAULT_LIMIT}).`,
+                ? `快捷导航保留最近访问的市场物品，范围 ${MOONCAKE_RECENT_MARKET_NAV_MIN_LIMIT}–${MOONCAKE_RECENT_MARKET_NAV_MAX_LIMIT}。`
+                : `Keep recently opened market items for quick navigation (${MOONCAKE_RECENT_MARKET_NAV_MIN_LIMIT}–${MOONCAKE_RECENT_MARKET_NAV_MAX_LIMIT}).`,
             recentMarketNavigationLimitInput,
             'data-mooncake-settings-jump-dependent'
         );
@@ -45704,7 +45538,10 @@
             mooncakeCreateEnhancementSettingsToggle('market-jump', isZH ? '快捷导航' : 'Quick navigation', isZH ? '显示等级、关联物品与最近访问入口。' : 'Show level, related-item, and recent-visit shortcuts.'),
             recentMarketNavigationLimitRow,
             marketLevelJumpSequenceRow,
-            jumpLevelRow
+            jumpLevelRow,
+            mooncakeCreateEnhancementSettingsToggle('order-price-actions', isZH ? '市场快捷调价' : 'Market price shortcuts',
+                isZH ? '新建买卖挂牌时，按档数或倍数调整当前单价。' : 'Adjust the entered unit price by ticks or factors on new listings.'),
+            mooncakeCreateOrderPriceSettings()
         );
         listings.rows.append(
             mooncakeCreateEnhancementSettingsToggle('my-listings-management', isZH ? '挂单管理' : 'Listing management', isZH ? '搜索并筛选我的挂单。' : 'Search and filter your listings.'),
@@ -45804,24 +45641,13 @@
         enhance.section.setAttribute('data-mooncake-enhancement-settings-group', 'enhance');
         const lazyEnhancementRow = mooncakeCreateEnhancementSettingsToggle('lazy-enhancement', isZH ? '懒鬼按钮' : 'Lazy controls', isZH ? '保存多组方案，自动填入默认方案。' : 'Save multiple plans and auto-fill the default.', '', 'div');
         lazyEnhancementRow.setAttribute('data-mooncake-settings-enhance-row', 'lazy');
-        const lazyEnhancementManagerRow = mooncakeCreateEnhancementSettingsCommand(
+        const lazyEnhancementManagerButton = mooncakeAddSettingsManagerButton(
+            lazyEnhancementRow, 'data-mooncake-lazy-enhancement-open-manager',
             isZH ? '方案管理' : 'Plan manager',
-            isZH ? '查看收藏、设默认或删除组合。' : 'View saved plans, choose a default, or delete one.',
-            'data-mooncake-lazy-enhancement-open-manager',
-            isZH ? '管理' : 'Manage'
+            button => mooncakeOpenLazyEnhancementSettingsManager(button, 'presets')
         );
-        const lazyEnhancementManagerButton = lazyEnhancementManagerRow.querySelector('[data-mooncake-lazy-enhancement-open-manager]');
-        lazyEnhancementManagerButton?.setAttribute('data-mooncake-lazy-enhancement-manager-count', '1');
-        lazyEnhancementManagerButton?.setAttribute('data-mooncake-lazy-enhancement-manager-label', isZH ? '管理' : 'Manage');
-        lazyEnhancementManagerButton?.setAttribute('aria-label', isZH ? '方案管理' : 'Plan manager');
-        lazyEnhancementManagerButton?.setAttribute('title', isZH ? '方案管理' : 'Plan manager');
-        lazyEnhancementManagerButton?.addEventListener('click', event => {
-            event.preventDefault();
-            event.stopPropagation();
-            mooncakeOpenLazyEnhancementSettingsManager(lazyEnhancementManagerButton, 'presets');
-        });
-        const lazyEnhancementControl = lazyEnhancementRow.querySelector('[data-mooncake-enhancement-settings-row-control]');
-        if (lazyEnhancementControl && lazyEnhancementManagerButton) lazyEnhancementControl.appendChild(lazyEnhancementManagerButton);
+        lazyEnhancementManagerButton.setAttribute('data-mooncake-lazy-enhancement-manager-count', '1');
+        lazyEnhancementManagerButton.setAttribute('data-mooncake-lazy-enhancement-manager-label', lazyEnhancementManagerButton.textContent);
         const actionQueueQuickOrderRow = mooncakeCreateEnhancementSettingsToggle(
             'action-queue-quick-order',
             isZH ? '下一次队列' : 'Set next queue action',
@@ -45832,45 +45658,21 @@
         actionQueueQuickOrderRow.setAttribute('data-mooncake-settings-enhance-row', 'queue-next');
         const protectionAssistantRow = mooncakeCreateEnhancementSettingsToggle('protection-assistant', isZH ? '保护助手' : 'Protection assistant', isZH ? '隐藏高风险保护选项。' : 'Hide risky protection options.');
         protectionAssistantRow.setAttribute('data-mooncake-settings-enhance-row', 'protection');
-        const antiSuicideEnhancementRow = mooncakeCreateEnhancementSettingsToggle(
-            'anti-suicide-enhancement',
-            isZH ? '严禁自杀' : 'Enhancement safety',
-            isZH ? '星空强化器 +13 起的普通强化需要连续确认；贤镜路线会明确提示。' : 'Normal +13 Celestial Enhancer actions require repeated confirmation and show Mirror recommendations.'
-        );
-        antiSuicideEnhancementRow.setAttribute('data-mooncake-settings-enhance-row', 'anti-suicide-enhancement');
-        const antiSuicideAlchemyRow = mooncakeCreateEnhancementSettingsToggle(
-            'anti-suicide-alchemy',
-            isZH ? '炼金戒赌' : 'Alchemy safety',
-            isZH ? '仅拦截奖池含贤者之石的转化；选择“计划内转化”后会自动关闭此项。' : 'Only intercepts transmute pools containing Philosopher\'s Stone; a planned conversion disables this item.'
-        );
-        antiSuicideAlchemyRow.setAttribute('data-mooncake-settings-enhance-row', 'anti-suicide-alchemy');
         const inventoryWarehouseRow = mooncakeCreateEnhancementSettingsToggle('inventory-warehouse', isZH ? '背包管理' : 'Inventory management', isZH ? '按用途整理强化背包。' : 'Organize enhancement inventory by use.', '', 'div');
         inventoryWarehouseRow.setAttribute('data-mooncake-settings-enhance-row', 'inventory');
-        const inventoryWarehouseManagerRow = mooncakeCreateEnhancementSettingsCommand(
+        const inventoryWarehouseManagerButton = mooncakeAddSettingsManagerButton(
+            inventoryWarehouseRow, 'data-mooncake-inventory-warehouse-open-manager',
             isZH ? '分区管理' : 'Section manager',
-            isZH ? '创建、排序或隐藏背包分区。' : 'Create, order, or hide inventory sections.',
-            'data-mooncake-inventory-warehouse-open-manager',
-            isZH ? '管理' : 'Manage'
+            () => mooncakeWarehouseOpenManager({
+                trigger: inventoryWarehouseManagerButton,
+                onClose: refreshInventoryWarehouseManagerButton
+            })
         );
-        const inventoryWarehouseManagerButton = inventoryWarehouseManagerRow.querySelector('[data-mooncake-inventory-warehouse-open-manager]');
-        inventoryWarehouseManagerButton?.setAttribute('aria-label', isZH ? '分区管理' : 'Section manager');
-        inventoryWarehouseManagerButton?.setAttribute('title', isZH ? '分区管理' : 'Section manager');
         const refreshInventoryWarehouseManagerButton = () => {
-            if (!inventoryWarehouseManagerButton) return;
             const count = mooncakeWarehouseEnsureState().categories.length;
             inventoryWarehouseManagerButton.textContent = isZH ? `管理 (${count})` : `Manage (${count})`;
         };
         refreshInventoryWarehouseManagerButton();
-        inventoryWarehouseManagerButton?.addEventListener('click', event => {
-            event.preventDefault();
-            event.stopPropagation();
-            mooncakeWarehouseOpenManager({
-                trigger: inventoryWarehouseManagerButton,
-                onClose: refreshInventoryWarehouseManagerButton
-            });
-        });
-        const inventoryWarehouseControl = inventoryWarehouseRow.querySelector('[data-mooncake-enhancement-settings-row-control]');
-        if (inventoryWarehouseControl && inventoryWarehouseManagerButton) inventoryWarehouseControl.appendChild(inventoryWarehouseManagerButton);
         const communityBuffRow = mooncakeCreateEnhancementSettingsToggle('enhancing-community-buff', isZH ? '强化buff' : 'Enhancement buff', isZH ? '计入实时强化速度。' : 'Include the live enhancement-speed buff.');
         communityBuffRow.setAttribute('data-mooncake-settings-enhance-row', 'buff');
         const enhancementLevelStyleRow = mooncakeCreateEnhancementSettingsToggle('enhancement-level-style', isZH ? '强化等级美化' : 'Enhancement level styling', isZH ? '按等级分级着色。' : 'Color enhancement levels by tier.');
@@ -45887,25 +45689,19 @@
         reminderLevelInput.setAttribute('data-mooncake-enhancement-reminder-level', '1');
         reminderLevelInput.setAttribute('data-mooncake-enhancement-settings-field', '1');
         reminderLevelInput.style.width = '64px';
-        const reminderLevelRow = document.createElement('label');
-        reminderLevelRow.setAttribute('data-mooncake-enhancement-settings-row', '1');
-        reminderLevelRow.setAttribute('data-mooncake-enhancement-settings-row-kind', 'level-input');
-        reminderLevelRow.setAttribute('data-mooncake-enhancement-stop-dependent', '1');
-        reminderLevelRow.setAttribute('data-mooncake-settings-enhance-row', 'reminder-level');
-        const reminderLevelCopy = document.createElement('span');
-        reminderLevelCopy.setAttribute('data-mooncake-enhancement-settings-row-copy', '1');
-        const reminderLevelTitle = document.createElement('strong');
-        reminderLevelTitle.textContent = isZH ? '提醒阈值' : 'Alert threshold';
-        const reminderLevelDetail = document.createElement('small');
-        reminderLevelDetail.textContent = isZH ? '触发提醒的强化等级。' : 'Enhancement level that triggers the alert.';
-        reminderLevelRow.title = isZH ? '0 表示装备回到 +0 时提醒。' : '0 alerts only when the item returns to +0.';
-        reminderLevelCopy.append(reminderLevelTitle, reminderLevelDetail);
         const reminderLevelControl = document.createElement('span');
         reminderLevelControl.setAttribute('data-mooncake-enhancement-settings-row-control', '1');
         const reminderLevelPrefix = document.createElement('span');
         reminderLevelPrefix.textContent = '+';
         reminderLevelControl.append(reminderLevelPrefix, reminderLevelInput);
-        reminderLevelRow.append(reminderLevelCopy, reminderLevelControl);
+        const reminderLevelRow = mooncakeCreateSettingsRow(
+            'level-input', isZH ? '提醒阈值' : 'Alert threshold',
+            isZH ? '触发提醒的强化等级。' : 'Enhancement level that triggers the alert.',
+            reminderLevelControl
+        );
+        reminderLevelRow.setAttribute('data-mooncake-enhancement-stop-dependent', '1');
+        reminderLevelRow.setAttribute('data-mooncake-settings-enhance-row', 'reminder-level');
+        reminderLevelRow.title = isZH ? '0 表示装备回到 +0 时提醒。' : '0 alerts only when the item returns to +0.';
         reminderLevelInput.addEventListener('change', () => {
             if (!mooncakeSetEnhancementReminderLevel(reminderLevelInput.value)) {
                 reminderLevelInput.value = String(mooncakeGetEnhancementReminderLevel());
@@ -45948,28 +45744,12 @@
         );
         routeRow.title = routeTitle;
         routeRow.setAttribute('data-mooncake-settings-enhance-row', 'route');
-        const standardHourlyInput = document.createElement('input');
-        standardHourlyInput.type = 'number';
-        standardHourlyInput.min = '0';
-        standardHourlyInput.max = String(MOONCAKE_ENHANCEMENT_STANDARD_HOURLY_MAX_M);
-        standardHourlyInput.step = '0.1';
-        standardHourlyInput.inputMode = 'decimal';
-        standardHourlyInput.value = String(mooncakeGetEnhancementStandardHourlyM());
-        standardHourlyInput.setAttribute('data-mooncake-enhancement-standard-hourly', '1');
-        standardHourlyInput.setAttribute('aria-label', isZH ? '标准工时设定，单位 M/h' : 'Standard hourly setting in M/h');
-        mooncakeBindNonNegativeHourlyInput(standardHourlyInput);
-        const commitStandardHourly = () => {
-            if (!mooncakeSetEnhancementStandardHourlyM(standardHourlyInput.value)) {
-                standardHourlyInput.value = String(mooncakeGetEnhancementStandardHourlyM());
-            }
-        };
-        standardHourlyInput.addEventListener('change', commitStandardHourly);
-        standardHourlyInput.addEventListener('keydown', event => {
-            if (event.key !== 'Enter') return;
-            event.preventDefault();
-            commitStandardHourly();
-            standardHourlyInput.blur();
-        });
+        const standardHourlyInput = mooncakeCreateSettingsHourlyInput(
+            'data-mooncake-enhancement-standard-hourly',
+            isZH ? '标准工时设定，单位 M/h' : 'Standard hourly setting in M/h',
+            mooncakeGetEnhancementStandardHourlyM, mooncakeSetEnhancementStandardHourlyM,
+            { min: 0, max: MOONCAKE_ENHANCEMENT_STANDARD_HOURLY_MAX_M, blurOnEnter: true }
+        );
         const standardHourlyRow = mooncakeCreateEnhancementSettingsHourlyInputRow(
             isZH ? '标准工时设定' : 'Standard hourly setting',
             isZH ? '仅供“标准工时”策略使用：按该工时算最低成本来判断保护等级。' : 'Used only by Standard hourly: use this hourly value to choose the lowest-cost protection level.',
@@ -45986,8 +45766,6 @@
             routeRow,
             standardHourlyRow,
             protectionAssistantRow,
-            antiSuicideEnhancementRow,
-            antiSuicideAlchemyRow,
             communityBuffRow,
             enhancementLevelStyleRow,
             enhancementStopReminderRow,
@@ -46023,7 +45801,7 @@
         Object.assign(virtualHeader.style, { display: 'flex', alignItems: 'center', gap: '8px', margin: '0 0 6px', color: '#eef3ff' });
         Object.assign(virtualBody.style, { maxHeight: 'none', overflow: 'visible', marginBottom: '0' });
         virtualBody.setAttribute('data-mooncake-virtual-config-grid-container', '1');
-        const virtualConfigGroupKeys = ['basic', 'enhancer', 'apparel', 'cape', 'consumables', 'achievement', 'buff', 'hint'];
+        const virtualConfigGroupKeys = ['basic', 'apparel', 'enhancer', 'consumables', 'achievement', 'buff', 'hint'];
         [...virtualBody.children]
             .filter(node => node.tagName === 'DIV')
             .forEach((node, index) => node.setAttribute('data-mooncake-virtual-config-group', virtualConfigGroupKeys[index] || 'extra'));
@@ -46426,21 +46204,7 @@
                         <label style="display: block; margin-bottom: 4px; font-size: 14px; color: #94a3b8;">${i18n[isZH ? 'zh' : 'en'].laboratoryLevel}</label>
                         <input type="number" id="better-loot-tracker-laboratory-level" value="${config.virtual.laboratory_level}" min="1" max="8" style="width: 100%; padding: 6px; background: rgba(30, 41, 59, 0.8); border: 1px solid rgba(148, 163, 184, 0.2); border-radius: 4px; color: #e2e8f0;">
                     </div>
-                </div>
 
-                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 16px;">
-                    <div>
-                        <label style="display: block; margin-bottom: 4px; font-size: 14px; color: #94a3b8;">强化器类型</label>
-                        <select id="better-loot-tracker-enhancer-type" style="width: 100%; padding: 6px; background: rgba(30, 41, 59, 0.8); border: 1px solid rgba(148, 163, 184, 0.2); border-radius: 4px; color: #e2e8f0;">
-                            <option value="divine" ${config.virtual.enhancer_type === 'divine' ? 'selected' : ''}>神圣强化器</option>
-                            <option value="starry" ${config.virtual.enhancer_type === 'starry' ? 'selected' : ''}>星空强化器</option>
-                        </select>
-                    </div>
-
-                    <div>
-                        <label style="display: block; margin-bottom: 4px; font-size: 14px; color: #94a3b8;">强化器等级</label>
-                        <input type="number" id="better-loot-tracker-enhancer-level" value="${config.virtual.enhancer_level}" min="0" max="20" style="width: 100%; padding: 6px; background: rgba(30, 41, 59, 0.8); border: 1px solid rgba(148, 163, 184, 0.2); border-radius: 4px; color: #e2e8f0;">
-                    </div>
                 </div>
 
                 <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 16px;">
@@ -46458,32 +46222,57 @@
                         <label style="display: block; margin-bottom: 4px; font-size: 14px; color: #94a3b8;">项链等级</label>
                         <input type="number" id="better-loot-tracker-necklace-level" value="${config.virtual.necklace_level}" min="-1" max="20" style="width: 100%; padding: 6px; background: rgba(30, 41, 59, 0.8); border: 1px solid rgba(148, 163, 184, 0.2); border-radius: 4px; color: #e2e8f0;">
                     </div>
-
-                    <div>
-                        <label style="display: block; margin-bottom: 4px; font-size: 14px; color: #94a3b8;">附魔手套等级</label>
-                        <input type="number" id="better-loot-tracker-glove-level" value="${config.virtual.glove_level}" min="-1" max="20" style="width: 100%; padding: 6px; background: rgba(30, 41, 59, 0.8); border: 1px solid rgba(148, 163, 184, 0.2); border-radius: 4px; color: #e2e8f0;">
-                    </div>
-
-                    <div>
-                        <label style="display: block; margin-bottom: 4px; font-size: 14px; color: #94a3b8;">暴饮之囊等级</label>
-                        <input type="number" id="better-loot-tracker-drink-pouch-level" value="${config.virtual.drink_pouch_level}" min="-1" max="20" style="width: 100%; padding: 6px; background: rgba(30, 41, 59, 0.8); border: 1px solid rgba(148, 163, 184, 0.2); border-radius: 4px; color: #e2e8f0;">
-                    </div>
                 </div>
 
-                <div style="margin-bottom: 16px;">
-                    <label style="display: block; margin-bottom: 4px; font-size: 14px; color: #94a3b8;">机缘披风</label>
-                    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
-                        <div>
-                            <select id="better-loot-tracker-chance-cape-type" style="width: 100%; padding: 6px; background: rgba(30, 41, 59, 0.8); border: 1px solid rgba(148, 163, 184, 0.2); border-radius: 4px; color: #e2e8f0;">
-                                <option value="none" ${config.virtual.chance_cape_type === 'none' ? 'selected' : ''}>无</option>
-                                <option value="normal" ${config.virtual.chance_cape_type === 'normal' ? 'selected' : ''}>机缘披风</option>
-                                <option value="refined" ${config.virtual.chance_cape_type === 'refined' ? 'selected' : ''}>机缘披风（精）</option>
-                            </select>
-                        </div>
-                        <div>
-                            <input type="number" id="better-loot-tracker-chance-cape-level" value="${config.virtual.chance_cape_level}" min="0" max="20" style="width: 100%; padding: 6px; background: rgba(30, 41, 59, 0.8); border: 1px solid rgba(148, 163, 184, 0.2); border-radius: 4px; color: #e2e8f0;">
-                        </div>
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 16px;">
+                    <div data-mooncake-gear-pair>
+                        <label for="better-loot-tracker-enhancer-type">${isZH ? '强化器' : 'Enhancer'}</label>
+                        <label for="better-loot-tracker-enhancer-level">${isZH ? '等级' : 'Level'}</label>
+                        <select id="better-loot-tracker-enhancer-type">
+                            <option value="divine" ${config.virtual.enhancer_type === 'divine' ? 'selected' : ''}>${isZH ? '神圣强化器' : 'Divine Enhancer'}</option>
+                            <option value="starry" ${config.virtual.enhancer_type === 'starry' ? 'selected' : ''}>${isZH ? '星空强化器' : 'Starry Enhancer'}</option>
+                        </select>
+                        <input type="number" id="better-loot-tracker-enhancer-level" value="${config.virtual.enhancer_level}" min="0" max="20" inputmode="numeric" aria-label="${isZH ? '强化器等级' : 'Enhancer level'}">
                     </div>
+                    <div data-mooncake-gear-pair data-mooncake-virtual-gear>
+                        <label for="better-loot-tracker-glove-hrid">${isZH ? '手套（-1 不装备）' : 'Gloves (-1 unequips)'}</label>
+                        <label for="better-loot-tracker-glove-level">${isZH ? '等级' : 'Level'}</label>
+                        <select id="better-loot-tracker-glove-hrid"></select>
+                        <input type="number" id="better-loot-tracker-glove-level" value="${config.virtual.glove_level}" min="-1" max="20" aria-label="${isZH ? '手套等级（-1 不装备）' : 'Glove level (-1 unequips)'}">
+                    </div>
+                    <div data-mooncake-gear-pair data-mooncake-virtual-gear>
+                        <label for="better-loot-tracker-belt-hrid">${isZH ? '腰带' : 'Belt'}</label>
+                        <label for="better-loot-tracker-belt-level">${isZH ? '等级' : 'Level'}</label>
+                        <select id="better-loot-tracker-belt-hrid"></select>
+                        <input id="better-loot-tracker-belt-level" type="number" min="0" max="20" step="1" inputmode="numeric" aria-label="${isZH ? '腰带等级' : 'Belt level'}">
+                    </div>
+                    <div data-mooncake-gear-pair>
+                        <label for="better-loot-tracker-chance-cape-type">${isZH ? '机缘披风' : 'Chance Cape'}</label>
+                        <label for="better-loot-tracker-chance-cape-level">${isZH ? '等级' : 'Level'}</label>
+                        <select id="better-loot-tracker-chance-cape-type">
+                            <option value="none" ${config.virtual.chance_cape_type === 'none' ? 'selected' : ''}>${isZH ? '无' : 'None'}</option>
+                            <option value="normal" ${config.virtual.chance_cape_type === 'normal' ? 'selected' : ''}>${isZH ? '机缘披风' : 'Chance Cape'}</option>
+                            <option value="refined" ${config.virtual.chance_cape_type === 'refined' ? 'selected' : ''}>${isZH ? '机缘披风（精）' : 'Chance Cape ★'}</option>
+                        </select>
+                        <input type="number" id="better-loot-tracker-chance-cape-level" value="${config.virtual.chance_cape_level}" min="0" max="20" inputmode="numeric" aria-label="${isZH ? '机缘披风等级' : 'Chance Cape level'}">
+                    </div>
+                    <div data-mooncake-virtual-pouch>
+                        <label style="display: block; margin-bottom: 4px; font-size: 14px; color: #94a3b8;">${isZH ? '暴饮之囊等级' : 'Drink pouch level'}</label>
+                        <input type="number" id="better-loot-tracker-drink-pouch-level" value="${config.virtual.drink_pouch_level}" min="-1" max="20" style="width: 100%; padding: 6px; background: rgba(30, 41, 59, 0.8); border: 1px solid rgba(148, 163, 184, 0.2); border-radius: 4px; color: #e2e8f0;">
+                    </div>
+                    <details data-mooncake-virtual-gear data-mooncake-talisman-editor hidden>
+                        <summary>${isZH ? '符石配置' : 'Talismans'}<span data-mooncake-talisman-summary></span><span data-mooncake-talisman-warning role="status"></span></summary>
+                        <div data-mooncake-talisman-grid>
+                            ${Array.from({length: 3}, (_, slot) => {
+                                const label = (isZH ? '符石 ' : 'Talisman ') + (slot + 1);
+                                return `<div data-mooncake-stone hidden><strong>${label}</strong>${Array.from({length: 4}, (_, index) => `
+                                    <select data-mooncake-affix aria-label="${label} ${isZH ? '词条' : 'modifier'} ${index + 1}"></select>
+                                    <select data-mooncake-grade aria-label="${label} ${isZH ? '等级' : 'grade'} ${index + 1}"></select>
+                                `).join('')}</div>`;
+                            }).join('')}
+                        </div>
+                        <small style="display:block;color:#94a3b8;margin-top:6px">${isZH ? '✦ 同名特殊词条只取最高等级。' : '✦ Only the highest grade of each special modifier applies.'}</small>
+                    </details>
                 </div>
 
                 <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 16px;">
@@ -46630,7 +46419,11 @@
             const enhancersTopLevel = parseInt(document.getElementById('better-loot-tracker-enhancers-top-level').value) || 0;
             const enhancersBottomLevel = parseInt(document.getElementById('better-loot-tracker-enhancers-bottom-level').value) || 0;
             const necklaceLevel = parseInt(document.getElementById('better-loot-tracker-necklace-level').value) || 0;
-            const gloveLevel = parseInt(document.getElementById('better-loot-tracker-glove-level').value) || 0;
+            const gear = mooncakeReadVirtualGearControls(configPanel);
+            const gearChanged = enabled && (gear.glove_hrid !== config.virtual.glove_hrid ||
+                gear.glove_level !== config.virtual.glove_level || gear.belt_hrid !== config.virtual.belt_hrid ||
+                gear.belt_level !== config.virtual.belt_level ||
+                JSON.stringify(gear.talismans) !== JSON.stringify(config.virtual.talismans));
             const chanceCapeType = document.getElementById('better-loot-tracker-chance-cape-type').value;
             const chanceCapeLevel = parseInt(document.getElementById('better-loot-tracker-chance-cape-level').value) || 0;
             const drinkPouchLevel = parseInt(document.getElementById('better-loot-tracker-drink-pouch-level').value) || 0;
@@ -46654,7 +46447,7 @@
                 enhancers_top_level: enhancersTopLevel,
                 enhancers_bottom_level: enhancersBottomLevel,
                 necklace_level: necklaceLevel,
-                glove_level: gloveLevel,
+                ...gear,
                 chance_cape_type: chanceCapeType,
                 chance_cape_level: chanceCapeLevel,
                 drink_pouch_level: drinkPouchLevel,
@@ -46677,7 +46470,7 @@
             mooncakeClearEnhancementCalculationCaches({ preserveProbability: true });
             try { mooncakeRefreshOrderModalEconomics(); } catch (_) {}
             try { scheduleMooncakeEnhanceProtectionBuyBox(120); } catch (_) {}
-            if (previousVirtualEnabled !== enabled ||
+            if (previousVirtualEnabled !== enabled || gearChanged ||
                 previousShrineLevel !== guildShrineLevel ||
                 previousCommunityBuffLevel !== communityEnhancingSpeedLevel ||
                 previousCommunityBuffEnabled !== mooncakeIsEnhancingCommunityBuffEnabled()) {
@@ -46989,6 +46782,7 @@
         };
         mooncakeSetVirtualEnhancingCommunityBuffControl(virtualCommunityBuffLevel, configPanel);
         mooncakeRefreshGuildShrineControl(configPanel);
+        mooncakeRefreshVirtualGearControls(configPanel);
         virtualCommunityBuffFollowSystem?.addEventListener('change', syncVirtualCommunityBuffFromFollowSystem);
         virtualCommunityBuffManualInput?.addEventListener('input', () => syncVirtualCommunityBuffFromManualLevel(false));
         virtualCommunityBuffManualInput?.addEventListener('change', () => syncVirtualCommunityBuffFromManualLevel(true));
@@ -47005,6 +46799,12 @@
         const inputElements = configPanel.querySelectorAll('[data-mooncake-virtual-config-input]');
         inputElements.forEach(element => {
             element.addEventListener('change', () => {
+                if (element.closest('[data-mooncake-virtual-gear]')) {
+                    if (element.type === 'number') {
+                        element.value = String(Math.max(Number(element.min), Math.min(20, parseInt(element.value, 10) || 0)));
+                    }
+                    mooncakeRefreshVirtualGearControls(configPanel, null, true);
+                }
                 markSelectedVirtualProfileAsModified();
                 if (autoSaveTimer) {
                     clearTimeout(autoSaveTimer);

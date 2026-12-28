@@ -14,7 +14,7 @@ function extract(name) {
     do { if (source[position] === '(') depth++; if (source[position] === ')') depth--; position++; } while (depth);
     position = source.indexOf('{', position);
     do { if (source[position] === '{') depth++; if (source[position] === '}') depth--; position++; } while (depth);
-    return source.slice(start, position);
+    return source.slice(source.slice(start-6,start) === 'async ' ? start-6 : start, position);
 }
 const constants = source.slice(source.indexOf('    const MOONCAKE_ORDER_MODAL_ATTR ='), source.indexOf('    function mooncakeGetDungeonTokenShopOutputHrid('));
 const priceRules = source.slice(source.indexOf('    const MOONCAKE_MARKET_BIN_GAP_UNIT_TIERS'),
@@ -42,6 +42,12 @@ const names = [
     'hookMooncakeOrderModalEconomics'
 ];
 if (source.includes('function mooncakeObserveOrderModal(')) names.push('mooncakeObserveOrderModal');
+if (source.includes('function mooncakeEnsureOrderPriceActions(')) names.push(
+    'mooncakeEnsureOrderPriceActions', 'mooncakeEnsurePriceActionStyle', 'mooncakeAdjustOrderPrice',
+    'mooncakeOrderPriceOwner', 'mooncakeReadOrderPriceDraft', 'mooncakeOrderPriceAfterAction',
+    'mooncakeGetOrderTargetPriceBounds', 'mooncakeWaitForOrderModalFrame', 'mooncakeGetEditableOrderModalPriceInput',
+    'mooncakeSetOrderModalUnitPrice', 'mooncakeSetEnhanceRepeatCount'
+);
 const functions = names.map(extract).join('\n');
 if (!process.argv.includes('--serve')) {
     console.log('Use --serve to run the order-modal DOM checks in the browser; --baseline=HEAD compares the published implementation.');
@@ -55,6 +61,8 @@ body{background:#161923;color:#dfe7fb;font:15px system-ui;margin:20px}button{bac
 ${marketPricingTestPrelude()}
 ${source.includes('function mooncakeGetItemPricingRevision(') ? marketPricingTestFunctions(extract) : ''}
 const isZH=true, currentMarketItem={itemHrid:'/items/background'};
+const defaultPrices='/2,-10,-5,+5,+10,*2';
+const config={features:{orderPriceActions:true},preferences:{orderPriceActions:defaultPrices}};
 let mooncakeMarketPricingRevision=1,mooncakeHourlyWageColorProfileRevision=1,calculations=0,posts=0;
 const MOONCAKE_MARKET_SELL_TAX_PERCENT=4,MOONCAKE_MARKET_SELL_NET_FACTOR=.96;
 const MOONCAKE_ORDER_TARGET_HOURLY_MIN_M=0,MOONCAKE_ORDER_TARGET_HOURLY_MAX_M=1000000;
@@ -70,6 +78,7 @@ resetQuotes();
 const getInitClientData=()=>({shopItemDetailMap:shopItems}),getMarketData=()=>({marketData:marketQuotes}),getEnhancementRouteObjective=()=>'standard';
 const mooncakeIsDungeonTokenListingGuideEnabled=()=>true,getItemName=hrid=>hrid==='/items/rival'?'同系列材料':'地牢材料';
 const mooncakeGetItemDetailOfHrid=hrid=>hrid?.startsWith('/items/')?{}:null;
+const mooncakeGetFiberKey=node=>node.fiber?'fiber':null;
 const mooncakeIsEnhanceableItem=hrid=>hrid!='/items/material'&&!!hrid;
 const mooncakeParseItemHridFromPanel=()=>'/items/background',mooncakeGetCurrentMarketEnhanceLevel=()=>15;
 const mooncakeGetMarketNetSaleUnitPrice=price=>price*.96;
@@ -119,6 +128,93 @@ function verifyGuide(content,label='最优兑换'){
 }
 async function check(name,fn){host.replaceChildren();await pause(100);resetQuotes();try{await fn();passed++;result.textContent+='PASS '+name+'\n';}catch(error){failures.push(name+': '+error.message);result.textContent+='FAIL '+name+': '+error.message+'\n';}}
 async function run(){document.getElementById('run').disabled=true;result.textContent='';passed=0;failures.length=0;
+ if(typeof mooncakeEnsureOrderPriceActions==='function') {
+  await check('调价单独排在单价和工时之间，保留原生价格提示',async()=>{
+   for(const title of ['购买挂牌','出售挂牌']){
+    const content=listing({title}), controls=content.querySelector('[class*="priceInputs"]');
+    const feedback=document.createElement('div');
+    feedback.className='MarketplacePanel_priceFeedback__fixture';feedback.textContent='\u00a0';
+    Object.assign(controls.parentElement.style,{display:'flex',flexDirection:'column'});
+    controls.after(feedback);host.replaceChildren(wrap(content));await pause(350);
+    const native=controls.querySelector('[class*="priceDisplay"]');
+    const prices=[...controls.querySelectorAll('[data-mooncake-price-action]')];
+    const wages=content.querySelector('[data-mooncake-order-economics]');
+    expect(prices.length===6&&prices.every(b=>b.offsetTop===prices[0].offsetTop),'默认快捷按钮应在同一行');
+    expect(prices[0].getBoundingClientRect().top>=native.getBoundingClientRect().bottom&&
+     prices[0].getBoundingClientRect().bottom<=wages.getBoundingClientRect().top,'快捷按钮位置错误');
+    expect(!feedback.offsetHeight,'价格提示空行仍然占位');
+    feedback.textContent='价格超出可交易范围';feedback.classList.add('MarketplacePanel_error__fixture');
+    expect(feedback.offsetHeight>0,'价格报错未立即显示');await pause(200);
+    expect(feedback.offsetHeight>0,'价格报错被隐藏');
+    const wait=feedback.cloneNode();wait.textContent='预计等待 52 小时';controls.parentElement.append(wait);
+    expect(wait.getBoundingClientRect().top>=feedback.getBoundingClientRect().bottom&&
+     wait.getBoundingClientRect().bottom<=wages.getBoundingClientRect().top,'后加载的预计等待与价格提示分离');
+    wait.remove();
+    feedback.classList.remove('MarketplacePanel_error__fixture');feedback.textContent='\u00a0';await pause(250);
+    expect(!feedback.offsetHeight,'价格恢复后多出空行');
+    const editor=document.createElement('input');native.replaceWith(editor);feedback.textContent='价格预览';
+    expect(feedback.offsetHeight>0,'编辑时原生价格预览被隐藏');
+    editor.replaceWith(native);feedback.textContent='\u00a0';await pause(200);
+    content.querySelector('[class*="MarketplacePanel_header"]').textContent='立即出售';await pause(250);
+    expect(feedback.offsetHeight>0&&!controls.querySelector('[data-mooncake-price-action]'),'即时交易没有恢复原生样式');
+   }
+  });
+  await check('挂牌按当前输入调价，切换模式不重复、不提交',async()=>{
+   const content=listing({title:'出售挂牌',level:12});host.append(market(content));await pause(350);
+   const controls=content.querySelector('[class*="priceInputs"]'),display=controls.querySelector('[class*="priceDisplay"]');
+   const input=document.createElement('input');input.value='952M';display.replaceWith(input);
+   const quantity=content.querySelector('[class*="quantityInputs"] input');quantity.value='7';
+   const state={showPostListing:true,itemHrid:'/items/clock',priceInput:4320000,enhancementLevelInput:12};
+   controls.fiber={stateNode:{state,handleSetPriceInput(price){state.priceInput=price;display.textContent=String(price);input.replaceWith(display)}}};
+   const actions=()=>controls.querySelectorAll('[data-mooncake-price-action]');
+   const click=value=>controls.querySelector('[data-mooncake-price-action="'+value+'"]').click();
+   const labels=()=>Array.from(actions(),b=>b.textContent).join(',');
+   expect(labels()===defaultPrices,'默认调价按钮顺序错误');click('/2');await pause(350);
+   expect(state.priceInput===472000000,'未按输入草稿先减半再对齐档位');
+   expect(content.querySelector('[data-mooncake-order-hourly]').textContent==='+225.56M','调价未刷新工时');
+   click('*2');click('+5');click('-5');await pause(350);
+   expect(state.priceInput===940000000,'连续点击后应回到 944M 的最近档 940M，实得 '+state.priceInput);
+   expect(quantity.value==='7'&&!posts,'调价影响了数量或提交');
+   content.querySelector('[class*="MarketplacePanel_header"]').textContent='立即出售';await pause(350);
+   expect(actions().length===0,'立即出售不应显示调价按钮');
+   content.querySelector('[class*="MarketplacePanel_header"]').textContent='购买挂牌';await pause(350);
+   mooncakeEnsureOrderModalEconomics(content);expect(actions().length===6,'复用弹窗重复添加按钮');
+   config.preferences.orderPriceActions='/1.25,-100,-7,+3,+80,*1.5';
+   mooncakeScheduleOrderModalScan();await pause(250);
+   expect(Array.from(actions(),b=>b.textContent).join(',')==='/1.25,-100,-7,+3,+80,*1.5','新按钮没有刷新');
+   state.priceInput=1200;click('+3');await pause(250);expect(state.priceInput===1275,'自定义步长错误');
+   state.priceInput=1200;click('*1.5');await pause(250);expect(state.priceInput===1800,'自定义倍率错误');
+   for(const sequence of ['*1.5,+3,/2,-5','-5,+3,+3','+3','+1,+2,+3,+4,+5,+6,+7,+8',
+       '/999.99,-1000,-777,-50,-7,-3,+3,+7,+50,+777,+1000,*999.99',defaultPrices]){
+    config.preferences.orderPriceActions=sequence;
+    mooncakeScheduleOrderModalScan();await pause(180);
+    expect(labels()===sequence,'调价序列未按输入顺序显示 '+sequence);
+    const first=actions()[0];mooncakeEnsureOrderModalEconomics(content);
+    expect(actions()[0]===first,'重复扫描重建了调价按钮');
+    if(actions().length===8)expect(new Set(Array.from(actions(),b=>b.offsetTop)).size===2&&actions()[3].offsetTop!==actions()[4].offsetTop,'8 项应均分两行');
+    if(sequence==='+3'){
+     state.priceInput=1200;click('+3');click('+3');await pause(250);
+     expect(state.priceInput===1350,'单按钮连续调价错误');
+    }
+   }
+   config.features.orderPriceActions=false;mooncakeScheduleOrderModalScan();await pause(200);
+   expect(!controls.hasAttribute('data-mooncake-price-row')&&actions().length===0,'关闭后未恢复原生价格行');
+   verify(content);expect(!posts,'自定义调价提交了订单');
+   config.features.orderPriceActions=true;mooncakeScheduleOrderModalScan();await pause(200);
+   expect(labels()===defaultPrices,'重新启用未恢复默认按钮');
+  });
+  await check('普通材料和无组件回退',async()=>{
+   config.features.orderPriceActions=true;config.preferences.orderPriceActions=defaultPrices;
+   const content=listing({hrid:'material',level:0});content.querySelector('[class*="Item_enhancementLevel"]').remove();
+   const controls=content.querySelector('[class*="priceInputs"]'),display=controls.querySelector('[class*="priceDisplay"]');
+   display.textContent='1,200';display.onclick=()=>{const i=document.createElement('input');i.value=display.textContent;
+    i.onblur=()=>{display.textContent=i.value;i.replaceWith(display)};display.replaceWith(i)};
+   host.append(wrap(content));await pause(350);
+   expect(!mooncakeGetOrderModalEnhancementLevel(content),'快捷按钮被当成强化等级');
+   controls.querySelector('[data-mooncake-price-action="+10"]').click();await pause(500);
+   expect(display.textContent==='1250'&&!posts,'普通材料调价错误');
+  });
+ }
  await check('普通市场购买挂牌',async()=>{const content=listing();host.append(wrap(content));await pause(350);verify(content);expect(content.querySelector('[data-mooncake-order-hourly]').textContent==='+1.16M','价格或物品错误');});
  if(typeof mooncakeGetMarketPricingDependency==='function')await check('强化弹窗仅响应相关行情，未建立依赖时自动补算',async()=>{const content=listing();host.append(wrap(content));await pause(350);verify(content);const entry=mooncakeGetMarketPricingDependency('/items/clock');entry.complete=true;entry.dependencies.add('/items/material');const count=calculations;mooncakeRefreshOrderModalEconomics(mooncakeInvalidateItemPricing('/items/unrelated'));await pause(120);expect(calculations===count,'无关行情重复计算弹窗');mooncakeRefreshOrderModalEconomics(mooncakeInvalidateItemPricing('/items/material'));await pause(180);expect(calculations>count,'相关材料未更新弹窗');mooncakeResetMarketPricingDependencies();const updated=calculations;mooncakeRefreshOrderModalEconomics(new Set(['/items/unrelated']));await pause(180);expect(calculations>updated,'未知依赖被错误跳过');verify(content);});
  await check('原生双层市场与出售挂牌',async()=>{const content=listing({title:'出售挂牌'});host.append(market(content));await pause(350);verify(content,1);});
