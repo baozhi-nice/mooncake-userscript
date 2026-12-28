@@ -69,6 +69,9 @@ const isZH = true;
 const DEFAULT_PREFERENCES = {orderPriceActions:'/2,-10,-5,+5,+10,*2'};
 const config = {features:{},preferences:{...DEFAULT_PREFERENCES}};
 const saveConfig = () => {}, mooncakeScheduleOrderModalScan = () => {};
+const scheduleMooncakeMarketJumpHelpers = () => {}, mooncakeRefreshEnhancementSettingsPanel = () => {};
+${source.slice(source.indexOf('    const MOONCAKE_RECENT_MARKET_NAV_ID ='), source.indexOf('    const MOONCAKE_MOBILE_BAR_ID ='))}
+${source.slice(source.indexOf('    let mooncakeRecentMarketItemsFallback ='), source.indexOf('    function mooncakeGetRecentMarketItemLabel('))}
 ${source.slice(source.indexOf('    function mooncakeParseOrderPriceSequence('), source.indexOf('    config.preferences.orderPriceActions = mooncakeParseOrderPriceSequence('))}
 const mooncakeGetEnhancementSettingsToggleValue = () => true;
 ${defaults}
@@ -128,10 +131,10 @@ market.append(
     toggle('duration', '挂单时长', '在订单簿显示挂单已存在时长。'),
     toggle('dungeon', '地下城代币提示', '购买挂牌或订单行购买时，标记当前每代币买一最优的地下城兑换物。'),
     toggle('navigation', '快捷导航', '显示等级、关联物品与最近访问入口。'),
-    inputRow('最近访问数量', '快捷导航保留最近访问的市场物品，范围 1–20。', '5', false, 'number'),
+    mooncakeCreateRecentMarketSettingsRow(),
     inputRow('快捷等级', '用逗号分隔 0–20，例如 0,5,7,10；留空即默认。', '0,7,8,10,11,12,14'),
     selectRow('默认跳转等级', '生活精华跳转装备时使用。', ['+0', '+7', '+10', '+12']),
-    toggle('order-price-actions', '市场快捷调价', '新建买卖挂牌时，按档数或倍数调整当前单价。'),
+    toggle('order-price-actions', '市场快捷调价', '挂牌和立即买卖时，按档数或倍数调整单价。'),
     mooncakeCreateOrderPriceSettings()
 );
 const listings = section('listings', '我的挂单', '管理、记录与定价。');

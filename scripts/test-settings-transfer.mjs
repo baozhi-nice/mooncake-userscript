@@ -20,7 +20,7 @@ function extract(name) {
 }
 const transferCode = block('    const MOONCAKE_SETTINGS_BACKUP_FORMAT', '    function mooncakeCreateEnhancementSettingsSection');
 const storageConstants = [...new Set(extract('mooncakeSettingsStorageFields').match(/MOONCAKE_[A-Z_]+_KEY/g))]
-    .concat(['MOONCAKE_ORDER_BOOK_ARCHIVE_MIN_LIMIT', 'MOONCAKE_ORDER_BOOK_ARCHIVE_MAX_LIMIT'])
+    .concat(['MOONCAKE_ORDER_BOOK_ARCHIVE_MIN_LIMIT', 'MOONCAKE_ORDER_BOOK_ARCHIVE_MAX_LIMIT', 'MOONCAKE_RECENT_MARKET_NAV_MAX_LIMIT'])
     .map(name => { const match = source.match(new RegExp(`^    const ${name} = .+;$`, 'm')); assert(match, name); return match[0]; }).join('\n');
 const supportCode = [
     block('    const CONFIG_KEY =', '    const MOONCAKE_VIRTUAL_PROFILE_MAX_COUNT'),
@@ -30,6 +30,7 @@ const supportCode = [
     storageConstants,
     'function mooncakeGetGuildShrineMaxLevel() { return 20; }',
     extract('mooncakeNormalizeGuildShrineLevel'),
+    extract('mooncakeValidRecentMarketPins'),
     ...['mooncakeWarehouseStorageKey', 'mooncakeWarehouseDefaultState', 'mooncakeWarehouseNormalizeState',
         'mooncakeWarehouseNormalizeItemHrid', 'mooncakeWarehouseNormalizeLevel', 'mooncakeWarehouseNormalizeCategoryIcon',
         'mooncakeNormalizeEnhanceItemHrid', 'mooncakeNormalizeLazyEnhancementPreset', 'mooncakeCloneLazyEnhancementShortcutDefaults'].map(extract)
@@ -67,6 +68,7 @@ const customConfig = {
     virtualRivals: ['custom:my-profile'],
     ui: { fabVisible: false },
     preferences: { enhancementRouteObjective: 'standardHourly', enhancementStandardHourlyM: 12, marketLevelJumpSequence: '0,7,10,12',
+        recentMarketPinMode: true, recentMarketPins: [{ itemHrid: '/items/sword', level: 12 }, { itemHrid: '/items/sword', level: 5 }],
         orderPriceActions: [1.25,100,7,3,80,1.5], myListingTypes: { '501': { type: 'pinned', updatedAt: 123 } } },
     features: { marketHourlyWage: false, antiSuicideEnhancement: true, antiSuicideAlchemy: false, orderPriceActions: false },
     lazyEnhancementPresets: [{ itemHrid: '/items/sword', targetLevel: 12, protectionItemHrid: '/items/mirror', protectionLevel: 6, isDefault: true }],
@@ -82,6 +84,7 @@ const origin = device([
     ['Mooncake_orderBookArchive_limit_v1', '5000'],
     ['Mooncake_marketShortage_preferences_v1', JSON.stringify({ itemLevels: [95, 85], nameQuery: '袍服' })],
     ['authToken', 'PRIVATE'], ['Mooncake_marketHistory_v4', 'PRIVATE-CACHE'],
+    ['Mooncake_recentMarketNavigation_v1', 'PRIVATE-HISTORY'],
     ['Mooncake_marketPersonalTradeHistory_v1:11', 'PRIVATE-TRADES'], ['anotherPlugin', 'PRIVATE-OTHER']
 ]);
 const serialized = JSON.stringify(origin.backup());
@@ -95,11 +98,31 @@ const destination = device([[configKey, JSON.stringify({ preferences: { enhancem
     [warehousePrefix + '11', JSON.stringify({ version: 1, categories: [], memberships: [] })],
     [warehousePrefix + '22', otherPartitions], ['authToken', 'KEEP-LOGIN'],
     ['Mooncake_marketHistory_card_enabled_v1', '0'], ['Mooncake_marketHistory_v4', 'KEEP-CACHE'],
+    ['Mooncake_recentMarketNavigation_v1', 'KEEP-HISTORY'],
     ['Mooncake_marketPersonalTradeHistory_v1:11', 'KEEP-TRADES']]);
 destination.apply(destination.parse(serialized));
 const restored = JSON.parse(destination.storage.getItem(configKey));
 assert.deepEqual(restored, JSON.parse(serialized).config, 'settings replace, rather than merge with, the destination');
 assert.equal(restored.preferences.enhancementStandardHourlyM, 12);
+assert(!Object.hasOwn(restored.preferences, 'recentMarketPinMode'));
+assert.deepEqual(restored.preferences.recentMarketPins, customConfig.preferences.recentMarketPins);
+for (const recentMarketPinMode of [false, true]) {
+    const old = JSON.parse(serialized);
+    old.config.preferences.recentMarketPinMode = recentMarketPinMode;
+    const migrated = destination.parse(JSON.stringify(old));
+    assert(!Object.hasOwn(migrated.config.preferences, 'recentMarketPinMode'));
+    assert.deepEqual(JSON.parse(JSON.stringify(migrated.config.preferences.recentMarketPins)), customConfig.preferences.recentMarketPins);
+}
+assert.equal(destination.storage.getItem('Mooncake_recentMarketNavigation_v1'), 'KEEP-HISTORY');
+const pin = customConfig.preferences.recentMarketPins[0];
+for (const invalid of [null, {}, [null], [pin, pin], [{...pin, level: -1}], [{...pin, level: 21}],
+    [{...pin, level: 3.2}], [{...pin, level: '12'}], [{...pin, itemHrid: 'bad'}],
+    Array.from({length: 21}, (_, level) => ({...pin, level}))]) {
+    const broken = JSON.parse(serialized);
+    broken.config.preferences.recentMarketPins = invalid;
+    assert.throws(() => destination.apply(broken), /recentMarketPins/);
+}
+assert.deepEqual(JSON.parse(destination.storage.getItem(configKey)), restored);
 assert.equal(restored.features.marketHourlyWage, false);
 assert.equal(restored.features.orderPriceActions, false);
 const defaultPrices = '/2,-10,-5,+5,+10,*2';
@@ -146,6 +169,8 @@ assert.equal(blank.config.virtual.guild_shrine_speed_level, 'system');
 const legacy = JSON.parse(serialized);
 Object.assign(legacy.config.features, { antiSuicideEnhancement: false, antiSuicideAlchemy: true });
 delete legacy.config.preferences.orderPriceActions;
+delete legacy.config.preferences.recentMarketPinMode;
+delete legacy.config.preferences.recentMarketPins;
 delete legacy.config.features.orderPriceActions;
 delete legacy.config.virtual.guild_shrine_speed_level;
 delete legacy.config.virtualProfiles[0].values.guild_shrine_speed_level;
@@ -158,6 +183,8 @@ assert.doesNotMatch(upgraded.storage.getItem(configKey), /antiSuicide/, 'legacy 
 assert.equal(JSON.parse(upgraded.storage.getItem(configKey)).features.marketHourlyWage, false);
 const reloaded = device([...upgraded.storage.values]).backup();
 assert.equal(reloaded.config.preferences.orderPriceActions, defaultPrices);
+assert(!Object.hasOwn(reloaded.config.preferences, 'recentMarketPinMode'));
+assert.equal(reloaded.config.preferences.recentMarketPins.length, 0);
 assert.equal(reloaded.config.virtual.guild_shrine_speed_level, 'system', 'an old backup clears earlier fixed overrides');
 assert.equal(reloaded.config.virtual.glove_hrid, '/items/enchanted_gloves');
 assert.equal(reloaded.config.virtual.belt_hrid, '');

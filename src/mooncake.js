@@ -582,6 +582,7 @@
         marketStockNavigationGroupId: 'life-clothing',
         marketStockNavigationCustomGroups: [],
         recentMarketNavigationLimit: 5,
+        recentMarketPins: [],
         // Phone cards default to the columns that remain useful at narrow widths.
         marketHistoryMobileColumns: {
             average: true,
@@ -640,6 +641,8 @@
         features: { ...DEFAULT_FEATURES, ...(storedConfig.features || {}) }
     };
     mooncakeRemoveRetiredFeatureFlags(config.features);
+    // The 2.0.002 mode switch is obsolete. Keep its saved item/level pairs.
+    delete config.preferences.recentMarketPinMode;
 
     function mooncakeParseOrderPriceSequence(value) {
         // The first version stored six unsigned numbers in fixed positions.
@@ -27381,12 +27384,11 @@
     }
 
     async function mooncakeAdjustOrderPrice(modal, controls, action) {
-        if (!controls.isConnected || config.features.orderPriceActions === false || !mooncakeIsVisibleElement(modal)) return;
+        if (!controls.isConnected || !modal.contains(controls) || config.features.orderPriceActions === false || !mooncakeIsCreateOrderModal(modal)) return;
         const kind = mooncakeGetOrderModalTransactionKind(modal);
-        if (kind !== 'buy-listing' && kind !== 'sell-listing') return;
         const owner = mooncakeOrderPriceOwner(controls);
         const state = owner?.state;
-        if (state && (!state.showPostListing || state.isInstantOrder)) return;
+        if (state && !state.showPostListing) return;
         const item = state?.itemHrid || mooncakeGetOrderModalItemHrid(modal);
         if (!item) return;
         const level = Number(state?.enhancementLevelInput ?? mooncakeGetOrderModalEnhancementLevel(modal)) || 0;
@@ -27399,7 +27401,7 @@
         const next = mooncakeOrderPriceAfterAction(price, action, level, bounds, owner);
         if (!Number.isSafeInteger(next) || next < bounds.min || next > bounds.max) return;
         if (owner) {
-            // This updates the draft, affordable quantity and validation together.
+            // The game also applies its direction-specific price limit for instant orders.
             owner.handleSetPriceInput(next);
         } else {
             const stillCurrent = () => controls.isConnected && modal.contains(controls) &&
@@ -27437,17 +27439,13 @@
             [data-mooncake-price-row] ~ [data-mooncake-order-economics],
             [data-mooncake-price-row] ~ [data-mooncake-order-target-hourly] { order:1; }
             [data-mooncake-price-group] {
-                display:grid; order:2; flex:0 0 100%; min-width:0; gap:.2rem;
-                grid-template-columns:repeat(auto-fit,minmax(min(100%,var(--mooncake-price-width)),1fr));
+                display:flex; flex-wrap:wrap; justify-content:center; order:2; flex:0 0 100%; min-width:0; gap:.2rem;
             }
             [data-mooncake-price-group] button[data-mooncake-price-action] {
                 display:flex; align-items:center; justify-content:center; box-sizing:border-box;
-                min-width:0; width:100%; height:var(--button-height-small,1.5rem);
-                padding:0; margin:0; font-variant-numeric:tabular-nums; white-space:nowrap;
+                flex:0 0 auto; width:max-content; min-width:2.5rem; height:var(--button-height-small,1.5rem);
+                padding:0 .18rem; margin:0; font-variant-numeric:tabular-nums; white-space:nowrap;
                 cursor:pointer; user-select:none; touch-action:manipulation;
-            }
-            [data-mooncake-price-group] button[data-mooncake-price-action]:only-child {
-                max-width:8rem; justify-self:center;
             }
             button[data-mooncake-price-action]:not([class*="Button_button"]) {
                 background-color:var(--color-primary,#4559ac); color:var(--color-text-dark-mode,#dfe5fa);
@@ -27457,9 +27455,6 @@
                 background-color:var(--color-primary-hover,#566dc4);
             }
             button[data-mooncake-price-action]:focus-visible { outline:2px solid #adc2ff; outline-offset:1px; }
-            @container mooncake-price (max-width:329px) {
-                [data-mooncake-price-group] button[data-mooncake-price-action] { min-height:28px; }
-            }
             @container mooncake-price (max-width:295px) {
                 [data-mooncake-order-economics] .mooncake-order-economics-metric {
                     grid-template-columns:auto minmax(0,1fr) !important;
@@ -27473,7 +27468,7 @@
     function mooncakeEnsureOrderPriceActions(modal, kind) {
         const controls = mooncakeFindOrderModalPriceControls(modal);
         if (!controls) return;
-        const active = config.features.orderPriceActions !== false && (kind === 'buy-listing' || kind === 'sell-listing');
+        const active = config.features.orderPriceActions !== false && !!kind;
         controls.toggleAttribute('data-mooncake-price-row', active);
         // The game reserves a line with a non-breaking space. Reuse only
         // that blank space, leaving previews, warnings and wait times intact.
@@ -27495,13 +27490,6 @@
         group.dataset.mooncakePriceGroup = 'sequence';
         group.dataset.mooncakePriceSignature = signature;
         const labels = signature.split(',');
-        // Balance the rows (e.g. 4+4 for eight buttons), allowing narrower
-        // containers to wrap further if the labels need it.
-        const longest = Math.max(...labels.map(label => label.length));
-        const rows = Math.ceil(labels.length / (longest > 5 ? 4 : 6));
-        const columns = Math.ceil(labels.length / rows);
-        const minWidth = Math.max(2.6, longest * .55 + .7);
-        group.style.setProperty('--mooncake-price-width', `max(${minWidth}rem, calc(${100 / columns}% - .2rem))`);
         let pending = Promise.resolve();
         for (const action of labels) {
             const button = document.createElement('button');
@@ -28761,6 +28749,15 @@
     let mooncakeRecentMarketItemsFallback = [];
     let mooncakeRecentMarketLastTargetKey = '';
 
+    function mooncakeValidRecentMarketPins(pins) {
+        return Array.isArray(pins) && pins.length <= MOONCAKE_RECENT_MARKET_NAV_MAX_LIMIT &&
+            pins.every(item => typeof item?.itemHrid === 'string' && /^\/items\/[a-z0-9_]+$/.test(item.itemHrid) &&
+                Number.isInteger(item.level) && item.level >= 0 && item.level <= 20) &&
+            new Set(pins.map(item => `${item.itemHrid}:${item.level}`)).size === pins.length;
+    }
+
+    if (!mooncakeValidRecentMarketPins(config.preferences.recentMarketPins)) config.preferences.recentMarketPins = [];
+
     function mooncakeGetRecentMarketNavigationLimit() {
         const limit = Math.round(Number(config.preferences?.recentMarketNavigationLimit));
         if (!Number.isFinite(limit)) return MOONCAKE_RECENT_MARKET_NAV_DEFAULT_LIMIT;
@@ -28836,6 +28833,26 @@
         ]);
     }
 
+    // Keep the local visit history independent of the user's portable shortcuts.
+    function mooncakeRecentMarketNavigationItems() {
+        const recent = mooncakeGetRecentMarketItems();
+        const pins = config.preferences.recentMarketPins;
+        if (!pins.length) return recent;
+        const remaining = recent.filter(item => !pins.some(pin => pin.itemHrid === item.itemHrid && pin.level === item.level));
+        return [...pins, ...remaining].slice(0, mooncakeGetRecentMarketNavigationLimit());
+    }
+
+    function mooncakeToggleRecentMarketPin(item) {
+        const pins = config.preferences.recentMarketPins;
+        const index = pins.findIndex(pin => pin.itemHrid === item.itemHrid && pin.level === item.level);
+        if (index < 0 && pins.length >= mooncakeGetRecentMarketNavigationLimit()) return;
+        const next = index < 0 ? [...pins, item] : pins.filter((_, i) => i !== index);
+        if (!mooncakeValidRecentMarketPins(next)) return;
+        config.preferences.recentMarketPins = next;
+        saveConfig();
+        scheduleMooncakeMarketJumpHelpers(0);
+    }
+
     function mooncakeGetRecentMarketItemLabel(item) {
         const name = getItemName(item?.itemHrid) || item?.itemHrid || '';
         const level = Number(item?.level) || 0;
@@ -28876,6 +28893,56 @@
             #${MOONCAKE_RECENT_MARKET_NAV_ID} [role="toolbar"]::-webkit-scrollbar {
                 width: 0;
                 height: 0;
+            }
+            #${MOONCAKE_RECENT_MARKET_NAV_ID} [data-mooncake-pin-pair] {
+                position: relative;
+                flex: 0 0 35px;
+                display: flex;
+            }
+            #${MOONCAKE_RECENT_MARKET_NAV_ID} [data-mooncake-pin-pair] > [aria-pressed] {
+                position: absolute;
+                top: -1px;
+                right: -1px;
+                display: grid;
+                place-items: start center;
+                box-sizing: border-box;
+                width: 17px;
+                height: 17px;
+                min-width: 0;
+                min-height: 0;
+                padding: 1px 0 0 2px;
+                margin: 0;
+                border: 0;
+                border-radius: 4px;
+                background: transparent;
+                box-shadow: none;
+                cursor: pointer;
+                touch-action: manipulation;
+                color: #8999bd;
+            }
+            #${MOONCAKE_RECENT_MARKET_NAV_ID} [data-mooncake-pin-pair] > [aria-pressed] svg {
+                pointer-events: none;
+                filter: drop-shadow(0 0 1px #0c0e1b) drop-shadow(0 1px 0 #0c0e1b);
+            }
+            #${MOONCAKE_RECENT_MARKET_NAV_ID} [data-mooncake-pin-pair] > [aria-pressed="true"] {
+                color: #ffd36b;
+            }
+            @media (hover: hover) {
+                #${MOONCAKE_RECENT_MARKET_NAV_ID} [data-mooncake-pin-pair] > [aria-pressed="false"]:hover {
+                    color: #edf2ff;
+                }
+            }
+            #${MOONCAKE_RECENT_MARKET_NAV_ID} [data-mooncake-pin-pair] > [aria-pressed]:focus-visible {
+                outline: 1px solid currentColor;
+                outline-offset: -1px;
+            }
+            @media (pointer: coarse), (max-width: 800px) {
+                #${MOONCAKE_RECENT_MARKET_NAV_ID} [data-mooncake-pin-pair] { flex-basis: 42px; }
+                #${MOONCAKE_RECENT_MARKET_NAV_ID} [data-mooncake-pin-pair] > [aria-pressed] {
+                    width: 24px;
+                    height: 24px;
+                    padding-left: 0;
+                }
             }
             @media (max-width: 800px) {
                 .${MOONCAKE_RECENT_MARKET_NAV_HOST_CLASS} {
@@ -29057,18 +29124,38 @@
         return button;
     }
 
-    function mooncakeRenderRecentMarketNavigation(bar, target) {
+    function mooncakeCreateRecentMarketPinButton(item, pinned) {
+        const pin = document.createElement('button');
+        pin.type = 'button';
+        const action = isZH ? (pinned ? '取消固定' : '固定') : (pinned ? 'Unpin' : 'Pin');
+        pin.title = `${action} ${mooncakeGetRecentMarketItemLabel(item)}`;
+        pin.setAttribute('aria-label', pin.title);
+        pin.setAttribute('aria-pressed', String(pinned));
+        pin.innerHTML = `<svg aria-hidden="true" width="12" height="12" viewBox="0 0 16 16"
+            stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"
+            fill="${pinned ? 'currentColor' : '#191d31'}">
+            <path d="M9 1.5 14.5 7 13 8 12 7.7 9 10.7 9.1 12.9 8.3 13.7 2.3 7.7 3.1 6.9 5.3 7 8.3 4 8 3Z M5.3 10.7 1.5 14.5"/>
+        </svg>`;
+        pin.addEventListener('click', event => {
+            event.preventDefault();
+            event.stopPropagation();
+            mooncakeToggleRecentMarketPin(item);
+        });
+        return pin;
+    }
+
+    function mooncakeRenderRecentMarketNavigation(bar, target, items) {
         if (!bar?.isConnected) return;
-        const items = mooncakeGetRecentMarketItems();
+        const pinnedCount = config.preferences.recentMarketPins.length;
         const activeKey = target ? `${target.itemHrid}:${target.level}` : '';
-        const signature = `${activeKey}|${items.map(item => `${item.itemHrid}:${item.level}`).join('|')}`;
+        const signature = `${pinnedCount}|${activeKey}|${items.map(item => `${item.itemHrid}:${item.level}`).join('|')}`;
         if (bar.dataset.signature === signature) return;
         bar.dataset.signature = signature;
         bar.replaceChildren();
 
         const label = document.createElement('span');
         label.textContent = isZH ? '最近' : 'Recent';
-        label.title = isZH ? '最近访问的市场物品' : 'Recently opened market items';
+        label.title = isZH ? '点物品前往市场，点图钉固定或取消' : 'Tap an item to open it. Tap the pin to pin or unpin.';
         Object.assign(label.style, {
             flex: '0 0 auto',
             color: 'rgba(191,207,255,.78)',
@@ -29091,11 +29178,15 @@
             scrollbarWidth: 'none',
             padding: '1px'
         });
-        items.forEach(item => {
-            strip.appendChild(mooncakeCreateRecentMarketNavigationButton(
+        items.forEach((item, index) => {
+            const button = mooncakeCreateRecentMarketNavigationButton(
                 item,
                 `${item.itemHrid}:${item.level}` === activeKey
-            ));
+            );
+            const pair = document.createElement('span');
+            pair.dataset.mooncakePinPair = '1';
+            pair.append(button, mooncakeCreateRecentMarketPinButton(item, index < pinnedCount));
+            strip.appendChild(pair);
         });
         bar.append(label, strip);
     }
@@ -29109,7 +29200,8 @@
                 mooncakeRememberRecentMarketItem(target.itemHrid, target.level);
             }
         }
-        if (!mooncakeGetRecentMarketItems().length) {
+        const items = mooncakeRecentMarketNavigationItems();
+        if (!items.length) {
             document.getElementById(MOONCAKE_RECENT_MARKET_NAV_ID)?.remove();
             return false;
         }
@@ -29169,7 +29261,7 @@
             if (collectorBar) collectorBar.insertAdjacentElement('afterend', bar);
             else host.appendChild(bar);
         }
-        mooncakeRenderRecentMarketNavigation(bar, target);
+        mooncakeRenderRecentMarketNavigation(bar, target, items);
         return true;
     }
 
@@ -43693,6 +43785,11 @@
             backup.config.preferences.orderPriceActions = sequence;
         }
         mooncakeValidateSettingsShape(backup.config.preferences, DEFAULT_PREFERENCES, 'preferences');
+        delete backup.config.preferences.recentMarketPinMode;
+        const pins = backup.config.preferences.recentMarketPins;
+        if (pins !== undefined && !mooncakeValidRecentMarketPins(pins)) {
+            throw mooncakeSettingsBackupError('preferences.recentMarketPins');
+        }
         mooncakeValidateSettingsShape(backup.config.features, DEFAULT_FEATURES, 'features');
         mooncakeRemoveRetiredFeatureFlags(backup.config.features);
         mooncakeValidateSettingsShape(backup.config.ui, { fabVisible: true }, 'ui');
@@ -44028,6 +44125,27 @@
         mooncakeBindNonNegativeHourlyInput(input);
         mooncakeBindSettingsInput(input, read, write, options.blurOnEnter);
         return input;
+    }
+
+    function mooncakeCreateRecentMarketSettingsRow() {
+        const limit = document.createElement('input');
+        limit.type = 'number';
+        limit.min = String(MOONCAKE_RECENT_MARKET_NAV_MIN_LIMIT);
+        limit.max = String(MOONCAKE_RECENT_MARKET_NAV_MAX_LIMIT);
+        limit.step = '1';
+        limit.inputMode = 'numeric';
+        limit.setAttribute(MOONCAKE_RECENT_MARKET_NAV_LIMIT_INPUT_ATTR, '1');
+        limit.setAttribute('aria-label', isZH ? '最近访问市场物品保留数量' : 'Number of recent market items to keep');
+        mooncakeBindSettingsInput(limit, mooncakeGetRecentMarketNavigationLimit, mooncakeSetRecentMarketNavigationLimit);
+
+        const row = mooncakeCreateEnhancementSettingsTextInputRow(
+            isZH ? '最近访问数量' : 'Recent item count',
+            isZH ? `${limit.min}–${limit.max} 项。点右上角图钉固定或取消，金色表示已固定。`
+                : `${limit.min}–${limit.max} items. Tap the upper-right pin to pin or unpin. Gold pins stay at the front.`,
+            limit, 'data-mooncake-settings-jump-dependent'
+        );
+        limit.style.width = '72px';
+        return row;
     }
 
     function mooncakeCreateOrderPriceSettings() {
@@ -45446,24 +45564,6 @@
             marketLevelJumpSequenceInput,
             'data-mooncake-settings-jump-dependent'
         );
-        const recentMarketNavigationLimitInput = document.createElement('input');
-        recentMarketNavigationLimitInput.type = 'number';
-        recentMarketNavigationLimitInput.min = String(MOONCAKE_RECENT_MARKET_NAV_MIN_LIMIT);
-        recentMarketNavigationLimitInput.max = String(MOONCAKE_RECENT_MARKET_NAV_MAX_LIMIT);
-        recentMarketNavigationLimitInput.step = '1';
-        recentMarketNavigationLimitInput.inputMode = 'numeric';
-        recentMarketNavigationLimitInput.setAttribute(MOONCAKE_RECENT_MARKET_NAV_LIMIT_INPUT_ATTR, '1');
-        recentMarketNavigationLimitInput.setAttribute('aria-label', isZH ? '最近访问市场物品保留数量' : 'Number of recent market items to keep');
-        mooncakeBindSettingsInput(recentMarketNavigationLimitInput, mooncakeGetRecentMarketNavigationLimit, mooncakeSetRecentMarketNavigationLimit);
-        const recentMarketNavigationLimitRow = mooncakeCreateEnhancementSettingsTextInputRow(
-            isZH ? '最近访问数量' : 'Recent item count',
-            isZH
-                ? `快捷导航保留最近访问的市场物品，范围 ${MOONCAKE_RECENT_MARKET_NAV_MIN_LIMIT}–${MOONCAKE_RECENT_MARKET_NAV_MAX_LIMIT}。`
-                : `Keep recently opened market items for quick navigation (${MOONCAKE_RECENT_MARKET_NAV_MIN_LIMIT}–${MOONCAKE_RECENT_MARKET_NAV_MAX_LIMIT}).`,
-            recentMarketNavigationLimitInput,
-            'data-mooncake-settings-jump-dependent'
-        );
-        recentMarketNavigationLimitInput.style.width = '72px';
         const columnBlock = document.createElement('div');
         columnBlock.setAttribute('data-mooncake-enhancement-settings-row', '1');
         columnBlock.style.display = 'block';
@@ -45536,11 +45636,11 @@
             mooncakeCreateEnhancementSettingsToggle('market-listing-age', isZH ? '挂单时长' : 'Listing age', isZH ? '在订单簿显示挂单已存在时长。' : 'Show listing age in order books.'),
             mooncakeCreateEnhancementSettingsToggle('dungeon-token-listing-guide', isZH ? '地下城代币提示' : 'Dungeon token guide', isZH ? '购买挂牌或订单行购买时，标记当前每代币买一最优的地下城兑换物。' : 'Mark the current best bid per dungeon token in buy-listing and instant-buy dialogs.'),
             mooncakeCreateEnhancementSettingsToggle('market-jump', isZH ? '快捷导航' : 'Quick navigation', isZH ? '显示等级、关联物品与最近访问入口。' : 'Show level, related-item, and recent-visit shortcuts.'),
-            recentMarketNavigationLimitRow,
+            mooncakeCreateRecentMarketSettingsRow(),
             marketLevelJumpSequenceRow,
             jumpLevelRow,
             mooncakeCreateEnhancementSettingsToggle('order-price-actions', isZH ? '市场快捷调价' : 'Market price shortcuts',
-                isZH ? '新建买卖挂牌时，按档数或倍数调整当前单价。' : 'Adjust the entered unit price by ticks or factors on new listings.'),
+                isZH ? '挂牌和立即买卖时，按档数或倍数调整单价。' : 'Adjust the unit price by ticks or factors on listings and instant orders.'),
             mooncakeCreateOrderPriceSettings()
         );
         listings.rows.append(
@@ -46090,22 +46190,24 @@
         fab.style.cssText = `
             position: fixed;
             top: max(8px, env(safe-area-inset-top));
-            left: clamp(8px, 1380px, calc(100vw - 60px));
+            left: clamp(8px, 1380px, calc(100vw - 52px));
             right: auto;
             bottom: auto;
-            width: 48px;
-            height: 48px;
-            border-radius: 14px;
+            box-sizing: border-box;
+            padding: 0;
+            width: 40px;
+            height: 40px;
+            border-radius: 12px;
             background: rgba(34, 40, 54, 0.95);
             color: #e4e6ee;
             border: 1px solid #2a2d37;
-            box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
+            box-shadow: 0 6px 16px rgba(0, 0, 0, 0.45);
             cursor: pointer;
             z-index: 9999;
             display: ${mooncakeIsVirtualConfigFabVisible() ? 'flex' : 'none'};
             align-items: center;
             justify-content: center;
-            font-size: 20px;
+            font-size: 17px;
             touch-action: none;
             user-select: none;
             transition: border-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease, background-color 0.2s ease;
@@ -46121,7 +46223,7 @@
                 content: "";
                 position: absolute;
                 inset: 0;
-                border-radius: 14px;
+                border-radius: inherit;
                 background: transparent;
                 box-shadow: 0 0 12px 2px #ffffff;
                 z-index: -1;
@@ -46139,14 +46241,11 @@
             }
             @media (max-width: 720px) {
                 #better-loot-tracker-fab {
-                    width: 40px !important;
-                    height: 40px !important;
-                    border-radius: 12px !important;
-                    font-size: 17px !important;
-                    box-shadow: 0 6px 16px rgba(0, 0, 0, 0.42) !important;
-                }
-                #better-loot-tracker-fab::after {
-                    border-radius: 12px;
+                    width: 32px !important;
+                    height: 32px !important;
+                    border-radius: 10px !important;
+                    font-size: 14px !important;
+                    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.42) !important;
                 }
             }
         `;
@@ -46351,8 +46450,9 @@
         const setFabPosition = (left, top) => {
             const viewport = getFabViewportBounds();
             const margin = 8;
-            const fabWidth = fab.offsetWidth || 48;
-            const fabHeight = fab.offsetHeight || 48;
+            const fallbackSize = viewport.right <= 720 ? 32 : 40;
+            const fabWidth = fab.offsetWidth || fallbackSize;
+            const fabHeight = fab.offsetHeight || fallbackSize;
             const maxLeft = Math.max(viewport.left + margin, viewport.right - fabWidth - margin);
             const maxTop = Math.max(viewport.top + margin, viewport.bottom - fabHeight - margin);
             const nextLeft = Math.max(viewport.left + margin, Math.min(Number(left) || 0, maxLeft));

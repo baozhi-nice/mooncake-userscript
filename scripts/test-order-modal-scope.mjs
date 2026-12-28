@@ -56,6 +56,9 @@ if (!process.argv.includes('--serve')) {
 const html = String.raw`<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>嵌套挂牌弹窗检查</title>
 <style>
 body{background:#161923;color:#dfe7fb;font:15px system-ui;margin:20px}button{background:#4559a7;color:white;border:1px solid #7c8bbc;border-radius:4px;padding:7px 14px;cursor:pointer}#results{white-space:pre-wrap;min-height:40px}.market{background:#1c202c;border:1px solid #46506b;padding:16px;border-radius:6px}h2{margin:0 0 12px;text-align:center}.MarketFixture_header{opacity:.7}.order{width:470px;max-width:100%;box-sizing:border-box;margin:12px auto;padding:16px;background:#11141b;border:1px solid #a1a9c2;border-radius:7px}.MarketplacePanel_header__fixture{text-align:center;font-weight:700;margin-bottom:14px}.MarketplacePanel_itemContainer__fixture{margin:auto auto 16px;width:90px;background:#2c3048;text-align:center;padding:8px}.Item_enhancementLevel__fixture{color:#82c8ed}.MarketplacePanel_inputContainer__fixture{margin:12px 0;text-align:center}.MarketplacePanel_priceInputs__fixture,.MarketplacePanel_quantityInputs__fixture{display:flex;gap:5px;justify-content:center}input,.MarketplacePanel_priceDisplay__fixture{width:130px;background:#dce2f9;color:#151923;border:1px solid #6e83bd;border-radius:4px;padding:5px;text-align:center;font:inherit}.MarketplacePanel_label__fixture{margin-bottom:7px}.footer{text-align:center;margin-top:12px}#fixture .other{padding:8px;border:1px dashed #7182a2;margin:8px 0}svg{display:block;margin:auto}button:disabled{opacity:.5}
+.MarketplacePanel_inputContainer__fixture{margin-inline:auto}
+.MarketplacePanel_buttonContainer__fixture{width:2.5rem}
+.Button_button__fixture{box-sizing:border-box;width:100%;height:1.5rem;font:600 .85rem Arial,sans-serif;padding:0}
 </style><button id="run">运行弹窗检查</button> <span>${baseline ? '旧版 ' + baseline : '修复版'}</span><pre id="results" role="status">等待检查</pre><div id="fixture"></div>
 <script>(()=>{
 ${marketPricingTestPrelude()}
@@ -101,6 +104,10 @@ function expect(value,message){if(!value)throw Error(message);}
 function listing({title='购买挂牌',hrid='clock',level=7}={}){
  const content=document.createElement('div');content.className='MarketplacePanel_modalContent__fixture order';
  content.innerHTML='<div class="MarketplacePanel_header__fixture">'+title+'</div><div class="MarketplacePanel_itemContainer__fixture"><span class="Item_enhancementLevel__fixture">+'+level+'</span><svg width="38" height="38"><use href="/items.svg#'+hrid+'"></use></svg>'+hrid+'</div><div class="MarketplacePanel_inputContainer__fixture"><div class="MarketplacePanel_label__fixture">强化等级</div><input value="'+level+'"></div><div class="MarketplacePanel_inputContainer__fixture"><div class="MarketplacePanel_label__fixture">价格</div><div class="MarketplacePanel_priceInputs__fixture"><button>-</button><div class="MarketplacePanel_priceDisplay__fixture">4,320,000</div><button>+</button></div></div><div class="MarketplacePanel_inputContainer__fixture"><div class="MarketplacePanel_label__fixture">数量</div><div class="MarketplacePanel_quantityInputs__fixture"><input value="1"></div></div><div class="footer"><button data-submit>发布挂牌</button></div>';
+ for(const native of content.querySelectorAll('[class*="priceInputs"] button')){
+  const wrapper=document.createElement('div');wrapper.className='MarketplacePanel_buttonContainer__fixture';
+  native.className='Button_button__fixture';native.replaceWith(wrapper);wrapper.append(native);
+ }
  content.querySelector('[data-submit]').onclick=()=>posts++;return content;
 }
 function wrap(content){const wrapper=document.createElement('div');wrapper.className='Modal_modalContainer__fixture';wrapper.append(content);return wrapper;}
@@ -139,7 +146,7 @@ async function run(){document.getElementById('run').disabled=true;result.textCon
     const native=controls.querySelector('[class*="priceDisplay"]');
     const prices=[...controls.querySelectorAll('[data-mooncake-price-action]')];
     const wages=content.querySelector('[data-mooncake-order-economics]');
-    expect(prices.length===6&&prices.every(b=>b.offsetTop===prices[0].offsetTop),'默认快捷按钮应在同一行');
+    expect(prices.length===6,'默认快捷按钮缺失');
     expect(prices[0].getBoundingClientRect().top>=native.getBoundingClientRect().bottom&&
      prices[0].getBoundingClientRect().bottom<=wages.getBoundingClientRect().top,'快捷按钮位置错误');
     expect(!feedback.offsetHeight,'价格提示空行仍然占位');
@@ -156,7 +163,9 @@ async function run(){document.getElementById('run').disabled=true;result.textCon
     expect(feedback.offsetHeight>0,'编辑时原生价格预览被隐藏');
     editor.replaceWith(native);feedback.textContent='\u00a0';await pause(200);
     content.querySelector('[class*="MarketplacePanel_header"]').textContent='立即出售';await pause(250);
-    expect(feedback.offsetHeight>0&&!controls.querySelector('[data-mooncake-price-action]'),'即时交易没有恢复原生样式');
+    expect(!feedback.offsetHeight&&controls.querySelectorAll('[data-mooncake-price-action]').length===6,'立即出售未复用快捷按钮');
+    content.querySelector('[class*="MarketplacePanel_header"]').textContent='物品详情';await pause(250);
+    expect(feedback.offsetHeight>0&&!controls.querySelector('[data-mooncake-price-action]'),'离开交易弹窗没有恢复原生样式');
    }
   });
   await check('挂牌按当前输入调价，切换模式不重复、不提交',async()=>{
@@ -176,7 +185,7 @@ async function run(){document.getElementById('run').disabled=true;result.textCon
    expect(state.priceInput===940000000,'连续点击后应回到 944M 的最近档 940M，实得 '+state.priceInput);
    expect(quantity.value==='7'&&!posts,'调价影响了数量或提交');
    content.querySelector('[class*="MarketplacePanel_header"]').textContent='立即出售';await pause(350);
-   expect(actions().length===0,'立即出售不应显示调价按钮');
+   expect(actions().length===6,'立即出售缺少调价按钮');
    content.querySelector('[class*="MarketplacePanel_header"]').textContent='购买挂牌';await pause(350);
    mooncakeEnsureOrderModalEconomics(content);expect(actions().length===6,'复用弹窗重复添加按钮');
    config.preferences.orderPriceActions='/1.25,-100,-7,+3,+80,*1.5';
@@ -184,14 +193,23 @@ async function run(){document.getElementById('run').disabled=true;result.textCon
    expect(Array.from(actions(),b=>b.textContent).join(',')==='/1.25,-100,-7,+3,+80,*1.5','新按钮没有刷新');
    state.priceInput=1200;click('+3');await pause(250);expect(state.priceInput===1275,'自定义步长错误');
    state.priceInput=1200;click('*1.5');await pause(250);expect(state.priceInput===1800,'自定义倍率错误');
-   for(const sequence of ['*1.5,+3,/2,-5','-5,+3,+3','+3','+1,+2,+3,+4,+5,+6,+7,+8',
+   for(const sequence of ['*1.5,+3,/2,-5','-5,+3,+3','+3','+1,+2,+3,+4,+5,+6,+7,+8','/2,-10,-5,+5,+2,+4,+5,+10,*2',
        '/999.99,-1000,-777,-50,-7,-3,+3,+7,+50,+777,+1000,*999.99',defaultPrices]){
     config.preferences.orderPriceActions=sequence;
     mooncakeScheduleOrderModalScan();await pause(180);
     expect(labels()===sequence,'调价序列未按输入顺序显示 '+sequence);
     const first=actions()[0];mooncakeEnsureOrderModalEconomics(content);
     expect(actions()[0]===first,'重复扫描重建了调价按钮');
-    if(actions().length===8)expect(new Set(Array.from(actions(),b=>b.offsetTop)).size===2&&actions()[3].offsetTop!==actions()[4].offsetTop,'8 项应均分两行');
+    const native=controls.querySelector('[class*="buttonContainer"] button'),group=first.parentElement;
+    const gap=parseFloat(getComputedStyle(group).columnGap);
+    const perRow=Math.floor((group.clientWidth+gap)/(native.offsetWidth+gap));
+    for(const [i,b] of Array.from(actions()).entries()){
+     expect(b.scrollWidth<=b.clientWidth+1 && b.offsetHeight===native.offsetHeight,'标签被截断或高度不一致 '+b.textContent);
+     if(b.textContent.length<=3)expect(b.offsetWidth===native.offsetWidth,'短按钮未保持原生宽度 '+b.textContent);
+     if(actions().length===8||actions().length===9||sequence===defaultPrices){
+      expect((b.offsetTop===first.offsetTop)===(i<perRow),'未按实际空间自然换行 '+sequence);
+     }
+    }
     if(sequence==='+3'){
      state.priceInput=1200;click('+3');click('+3');await pause(250);
      expect(state.priceInput===1350,'单按钮连续调价错误');
@@ -203,6 +221,36 @@ async function run(){document.getElementById('run').disabled=true;result.textCon
    config.features.orderPriceActions=true;mooncakeScheduleOrderModalScan();await pause(200);
    expect(labels()===defaultPrices,'重新启用未恢复默认按钮');
   });
+  await check('市场行立即购买与立即出售沿用原生限价，不改数量、不提交',async()=>{
+   config.features.orderPriceActions=true;config.preferences.orderPriceActions=defaultPrices;
+   for(const title of ['立即购买','立即出售','Buy Now','Sell Now']){
+    const sell=title==='立即出售'||title==='Sell Now';
+    const content=listing({title,hrid:'material',level:0});
+    content.querySelector('[class*="Item_enhancementLevel"]').remove();
+    content.querySelector('[class*="inputContainer"]').remove();
+    const controls=content.querySelector('[class*="priceInputs"]'),display=controls.querySelector('[class*="priceDisplay"]');
+    const quantity=content.querySelector('[class*="quantityInputs"] input');quantity.value='3';
+    const start=sell?882000:1020000;
+    const state={showPostListing:true,isInstantOrder:true,isSell:sell,isPostNewListing:false,
+       itemHrid:'/items/material',enhancementLevelInput:0,priceInput:start};
+    display.textContent=start.toLocaleString('en-US');
+    const drafts=[];
+    controls.fiber={stateNode:{state,handleSetPriceInput(price){
+      drafts.push(price);state.priceInput=sell?Math.max(810000,price):Math.min(1200000,price);
+      display.textContent=state.priceInput.toLocaleString('en-US');
+    }}};
+    host.replaceChildren(market(content));await pause(250);
+    const actions=controls.querySelectorAll('[data-mooncake-price-action]');
+    expect(actions.length===6&&!content.querySelector('[data-mooncake-order-economics]'),title+' 无强化等级时应仅显示调价');
+    const click=value=>controls.querySelector('[data-mooncake-price-action="'+value+'"]').click();
+    click(sell?'/2':'*2');await pause(160);
+    expect(drafts.length===1&&state.priceInput===(sell?810000:1200000),title+' 未使用游戏限价');
+    click(sell?'+5':'-5');await pause(160);
+    expect(drafts.length===2&&state.priceInput===(sell?825000:1180000),title+' 未从实际限价继续调档 '+state.priceInput);
+    state.showPostListing=false;click('+5');await pause(100);
+    expect(drafts.length===2&&quantity.value==='3'&&!posts,title+' 误改数量、提交或操作已关闭的订单');
+   }
+  });
   await check('普通材料和无组件回退',async()=>{
    config.features.orderPriceActions=true;config.preferences.orderPriceActions=defaultPrices;
    const content=listing({hrid:'material',level:0});content.querySelector('[class*="Item_enhancementLevel"]').remove();
@@ -213,6 +261,9 @@ async function run(){document.getElementById('run').disabled=true;result.textCon
    expect(!mooncakeGetOrderModalEnhancementLevel(content),'快捷按钮被当成强化等级');
    controls.querySelector('[data-mooncake-price-action="+10"]').click();await pause(500);
    expect(display.textContent==='1250'&&!posts,'普通材料调价错误');
+   content.querySelector('[class*="MarketplacePanel_header"]').textContent='立即购买';await pause(200);
+   controls.querySelector('[data-mooncake-price-action="+10"]').click();await pause(350);
+   expect(display.textContent==='1300'&&!posts,'立即购买回退调价错误');
   });
  }
  await check('普通市场购买挂牌',async()=>{const content=listing();host.append(wrap(content));await pause(350);verify(content);expect(content.querySelector('[data-mooncake-order-hourly]').textContent==='+1.16M','价格或物品错误');});
