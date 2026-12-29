@@ -26,7 +26,8 @@ export function createCharacterStateHarness(version) {
     const c = vm.createContext({
         console, Date: { now: () => now }, JSON, Map,
         characterItems: null, characterInventoryItems: null, characterSkills: null, characterBuffs: null,
-        mooncakeInventoryStackIndices: new WeakMap(),
+        mooncakeInventoryStackIndices: new WeakMap(), document: { hidden: false },
+        mooncakeScheduleConservationEffect: noop,
         characterHouseRoomMap: null, characterActionTypeDrinkSlotsMap: null,
         characterAchievementActionTypeBuffsMap: null, characterCommunityActionTypeBuffsMap: null,
         characterGuildEnhancingBuffs: [], characterGuildShrineSpeed: { level: 0, bonus: 0 },
@@ -70,7 +71,8 @@ export function createCharacterStateHarness(version) {
         'mooncakePersistCharacterSnapshot', 'mooncakeScheduleCharacterSnapshot', 'mooncakeApplyCharacterData', 'mooncakeRestoreCharacterSnapshot',
         'mooncakeHasUsableCharacterData', 'mooncakeSyncCharacterDataFromGameState', 'mooncakeEnsureCharacterData',
         'mooncakeScheduleCharacterStateSync', 'mooncakeFinishCharacterDelta', 'mooncakeIsCompleteCharacterDelta',
-        'mooncakeMergeCharacterSkills', 'mooncakeMergeCharacterItems', 'mooncakeBuildCharacterItemDelta',
+        'mooncakeMergeCharacterSkills', 'mooncakeMergeCharacterItems', 'mooncakeGetInventoryStackIndices', 'mooncakeBuildCharacterItemDelta',
+        'parseMooncakeEnhanceItemHash', 'mooncakeGetItemDetailOfHrid', 'mooncakeEnsureItemDetailMap', 'mooncakeCheckConservation',
         'mooncakeGetCharacterActionKey', 'mooncakeSortCharacterActions', 'mooncakeSetCharacterActions',
         'mooncakeReplaceCharacterActions', 'mooncakeMergeCharacterActionUpdates', 'mooncakeApplyCompletedCharacterAction',
         'mooncakeHandleCharacterWebSocketMessage', 'mooncakeApplyCharacterEndDeltas'];

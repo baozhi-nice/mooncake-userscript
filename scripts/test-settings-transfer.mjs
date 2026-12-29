@@ -70,7 +70,7 @@ const customConfig = {
     preferences: { enhancementRouteObjective: 'standardHourly', enhancementStandardHourlyM: 12, marketLevelJumpSequence: '0,7,10,12',
         recentMarketPinMode: true, recentMarketPins: [{ itemHrid: '/items/sword', level: 12 }, { itemHrid: '/items/sword', level: 5 }],
         orderPriceActions: [1.25,100,7,3,80,1.5], myListingTypes: { '501': { type: 'pinned', updatedAt: 123 } } },
-    features: { marketHourlyWage: false, antiSuicideEnhancement: true, antiSuicideAlchemy: false, orderPriceActions: false },
+    features: { marketHourlyWage: false, antiSuicideEnhancement: true, antiSuicideAlchemy: false, orderPriceActions: false, conservationEffect: false },
     lazyEnhancementPresets: [{ itemHrid: '/items/sword', targetLevel: 12, protectionItemHrid: '/items/mirror', protectionLevel: 6, isDefault: true }],
     lazyEnhancementShortcuts: { target: [10, 12], protect: [6], repeat: [], combined: [] }
 };
@@ -104,6 +104,10 @@ destination.apply(destination.parse(serialized));
 const restored = JSON.parse(destination.storage.getItem(configKey));
 assert.deepEqual(restored, JSON.parse(serialized).config, 'settings replace, rather than merge with, the destination');
 assert.equal(restored.preferences.enhancementStandardHourlyM, 12);
+assert.equal(restored.features.conservationEffect, false);
+const beforeConservation = JSON.parse(serialized);
+delete beforeConservation.config.features.conservationEffect;
+assert.notEqual(destination.parse(JSON.stringify(beforeConservation)).config.features.conservationEffect, false);
 assert(!Object.hasOwn(restored.preferences, 'recentMarketPinMode'));
 assert.deepEqual(restored.preferences.recentMarketPins, customConfig.preferences.recentMarketPins);
 for (const recentMarketPinMode of [false, true]) {

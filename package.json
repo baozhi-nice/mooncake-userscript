@@ -12,6 +12,7 @@
     "test:refined-base-cost": "node scripts/test-refined-base-cost.mjs",
     "test:item-localization": "node scripts/test-item-localization.mjs",
     "test:talisman-economics": "node scripts/test-talisman-economics.mjs",
+    "test:conservation-effect": "node scripts/test-conservation-effect.mjs",
     "benchmark:market-pricing": "node scripts/benchmark-market-pricing.mjs",
     "test:character-state": "node scripts/test-character-state-incremental.mjs",
     "test:document-scheduling": "node scripts/test-document-mutation-scheduling.mjs",

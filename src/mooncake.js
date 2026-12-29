@@ -616,6 +616,7 @@
         myListingsTargetFilter: true,
         myListingsManagement: true,
         enhancementLevelStyle: true,
+        conservationEffect: true,
         enhancementStopReminder: false
     };
     function mooncakeRemoveRetiredFeatureFlags(features) {
@@ -11503,6 +11504,21 @@
         return [...merged.values()];
     }
 
+    function mooncakeGetInventoryStackIndices(inventory) {
+        let slots = mooncakeInventoryStackIndices.get(inventory);
+        if (!slots) {
+            slots = new Map();
+            for (let i = 0; i < inventory.length; i++) {
+                const item = inventory[i];
+                slots.set(item.itemHrid + ':' + (Number(item.enhancementLevel) || 0), i);
+            }
+            // A cached index is also a promise that every stack is unique.
+            // Keep duplicate snapshots on the summing path for material counts.
+            if (slots.size === inventory.length) mooncakeInventoryStackIndices.set(inventory, slots);
+        }
+        return slots;
+    }
+
     function mooncakeBuildCharacterItemDelta(updates) {
         const entries = mooncakeCollectionValues(updates);
         if (!entries.every(item => item?.itemLocationHrid === '/item_locations/inventory')) {
@@ -11515,11 +11531,7 @@
             item.itemHrid && Number(item.count) > 0 && item.enhancementLevel != null &&
             Number.isInteger(Number(item.enhancementLevel)) && Number(item.enhancementLevel) >= 0)) {
             const key = item => item.itemHrid + ':' + (Number(item.enhancementLevel) || 0);
-            let slots = mooncakeInventoryStackIndices.get(inventory);
-            if (!slots) {
-                slots = new Map();
-                for (let i = 0; i < inventory.length; i++) slots.set(key(inventory[i]), i);
-            }
+            const slots = mooncakeGetInventoryStackIndices(inventory);
             if (slots.size === inventory.length && entries.every(item => slots.has(key(item)))) {
                 const next = inventory.slice();
                 for (const item of entries) {
@@ -12801,6 +12813,17 @@
         if (obj.type === 'action_completed' || obj.endCharacterAction) {
             const itemUpdates = mooncakeCollectionValues(obj.endCharacterItems)
                 .filter(item => item?.itemLocationHrid);
+            const completeItems = mooncakeIsCompleteCharacterDelta('items', obj.endCharacterItems, true);
+            // Read the old stacks before applying the completion. A visual
+            // effect must never interrupt the inventory or action update.
+            if (completeItems && itemUpdates.length && obj.type === 'action_completed' && obj.endCharacterAction?.secondaryItemHash &&
+                config.features?.conservationEffect !== false && mooncakeGearState.stones.size) {
+                try {
+                    mooncakeCheckConservation(obj.endCharacterAction, itemUpdates);
+                } catch (error) {
+                    console.warn('[MoonCake] Conservation effect skipped', error);
+                }
+            }
             if (obj.endCharacterAction) mooncakeApplyCompletedCharacterAction(obj.endCharacterAction, itemUpdates);
             const payload = {};
             if (obj.endCharacterSkills) {
@@ -12813,8 +12836,7 @@
                 mooncakeApplyCharacterData(payload, 'websocket-update');
             }
             mooncakeFinishCharacterDelta(mooncakeIsCompleteCharacterDelta('actions', [obj.endCharacterAction]) &&
-                mooncakeIsCompleteCharacterDelta('skills', obj.endCharacterSkills, true) &&
-                mooncakeIsCompleteCharacterDelta('items', obj.endCharacterItems, true));
+                mooncakeIsCompleteCharacterDelta('skills', obj.endCharacterSkills, true) && completeItems);
             return true;
         }
         if (mooncakeApplyCharacterEndDeltas(obj)) return true;
@@ -12991,6 +13013,315 @@
             hrid: hrid || null,
             level: Number.isNaN(level) ? null : level
         };
+    }
+
+    // The client sends final inventory stacks, not a roll result. An
+    // unchanged secondary alone is inconclusive: protection is spent only
+    // on a protected failure, and catalysts only on successful alchemy.
+    function mooncakeCheckConservation(action, updates) {
+        const path = action.actionHrid;
+        const enhancing = path === '/actions/enhancing/enhance';
+        if (!enhancing && !path?.startsWith('/actions/alchemy/')) return;
+        if (document.hidden || !mooncakeCharacterId || !mooncakeHasActionSnapshot ||
+            !mooncakeGearBelongsToCharacter(action) || !Array.isArray(characterInventoryItems)) return;
+        const previous = mooncakeCharacterActions.find(entry => !entry.isDone);
+        // The native action bar advances by id + currentCount. Reject
+        // duplicates, late completions, and aggregated catch-up packets.
+        if (action.id == null || previous?.id !== action.id || previous.actionHrid !== path ||
+            !mooncakeGearBelongsToCharacter(previous) ||
+            Number(action.currentCount) !== Number(previous.currentCount ?? 0) + 1 ||
+            previous.secondaryItemHash !== action.secondaryItemHash) return;
+        const primary = parseMooncakeEnhanceItemHash(previous.primaryItemHash);
+        const secondary = parseMooncakeEnhanceItemHash(previous.secondaryItemHash);
+        if (!primary?.hrid || primary.level == null || !secondary?.hrid || secondary.level == null ||
+            secondary.hrid === '/items/philosophers_mirror' ||
+            parseMooncakeEnhanceItemHash(action.primaryItemHash)?.hrid !== primary.hrid) return;
+
+        const loadoutId = a => a.characterLoadoutID ?? a.characterLoadoutId ?? a.loadoutId ?? 0;
+        const loadout = loadoutId(previous);
+        if (String(loadout) !== String(loadoutId(action))) return;
+        const minimum = Number(previous.enhancingProtectionMinLevel);
+        if (enhancing && (!Number.isInteger(minimum) || minimum < 2 ||
+            !updates.some(item => item.itemHrid === primary.hrid && Number(item.enhancementLevel) >= minimum &&
+                updates.some(result => result.itemHrid === primary.hrid && Number(result.count) > 0 &&
+                    Number(result.enhancementLevel) === Number(item.enhancementLevel) - 1)))) return;
+
+        const inventory = characterInventoryItems;
+        const slots = mooncakeGetInventoryStackIndices(inventory);
+        if (slots.size !== inventory.length) return;
+        const before = (hrid, level) => Number(inventory[slots.get(hrid + ':' + level)]?.count ?? 0);
+        if (!(before(secondary.hrid, secondary.level) > 0)) return;
+        const changes = new Map();
+        let inputReturned = false;
+        for (const item of updates) {
+            if (item.itemLocationHrid !== '/item_locations/inventory') continue;
+            if (!mooncakeGearBelongsToCharacter(item)) return;
+            const level = Number(item.enhancementLevel);
+            // Multiple updates of one stack are successive absolute counts.
+            const key = item.itemHrid + ':' + level;
+            const change = Number(item.count) - before(item.itemHrid, level);
+            if (item.itemHrid === secondary.hrid && level === secondary.level &&
+                changes.has(key) && change !== changes.get(key)) return;
+            // Transmutation can give back the input. Only an explicit
+            // debit followed by a credit proves a return to the same stack.
+            if (!enhancing && item.itemHrid === primary.hrid && level === primary.level &&
+                changes.get(key) < 0 && change > changes.get(key)) inputReturned = true;
+            changes.set(key, change);
+        }
+        const delta = (hrid, level = 0) => changes.get(hrid + ':' + level) ?? 0;
+        const detail = mooncakeGetItemDetailOfHrid(primary.hrid);
+        if (!detail) return;
+        if (enhancing) {
+            // Some completions carry the old hash, others already show the
+            // result. Identify the actual from/to pair by stack changes.
+            let level = null;
+            for (const item of updates) {
+                if (item.itemLocationHrid !== '/item_locations/inventory' || item.itemHrid !== primary.hrid) continue;
+                const candidate = Number(item.enhancementLevel);
+                if (candidate < minimum || delta(primary.hrid, candidate) !== -1 ||
+                    delta(primary.hrid, candidate - 1) !== 1) continue;
+                if (level !== null && candidate !== level) return;
+                level = candidate;
+            }
+            if (level === null) return;
+            // The protection stack may also supply the original piece,
+            // a normal ingredient, or receive the downgraded piece.
+            const original = secondary.hrid === primary.hrid && secondary.level === level ? 1 : 0;
+            const ordinary = secondary.level === 0 ? (detail.enhancementCosts || [])
+                .reduce((sum, cost) => sum + (cost.itemHrid === secondary.hrid ? Number(cost.count) : 0), 0) : 0;
+            const returned = secondary.hrid === primary.hrid && secondary.level === level - 1 ? 1 : 0;
+            if (before(secondary.hrid, secondary.level) < original + ordinary + 1 ||
+                delta(secondary.hrid, secondary.level) !== returned - original - ordinary) return;
+        } else {
+            const recipe = detail.alchemyDetail;
+            const mode = path.split('/').pop();
+            const specific = { coinify: '/items/catalyst_of_coinification', decompose: '/items/catalyst_of_decomposition',
+                transmute: '/items/catalyst_of_transmutation' };
+            if (!recipe || secondary.level !== 0 || primary.hrid === secondary.hrid ||
+                (secondary.hrid !== '/items/prime_catalyst' && secondary.hrid !== specific[mode]) ||
+                delta(secondary.hrid) !== 0) return;
+            const returned = mode === 'transmute' && inputReturned;
+            if (!returned && delta(primary.hrid, primary.level) >= 0) return;
+            // Input and coins can be spent on a failure. Require a matching
+            // output, and never count a catalyst returned as loot as saved.
+            let outputs;
+            if (mode === 'coinify') outputs = [{ itemHrid: '/items/coin' }];
+            else if (mode === 'decompose') outputs = recipe.decomposeItems;
+            else if (mode === 'transmute') outputs = recipe.transmuteDropTable;
+            else if (mode === 'unrefine') outputs = [{ itemHrid: recipe.unrefineDetail?.baseItemHrid }];
+            if (!outputs?.some(output => output.itemHrid && output.itemHrid !== secondary.hrid &&
+                (output.itemHrid === primary.hrid ? returned :
+                    delta(output.itemHrid, mode === 'unrefine' ? primary.level : 0) > 0))) return;
+        }
+        // Only inspect gear after finding a candidate. Zero means equipped
+        // items, never the default loadout or the one open in the simulator.
+        const type = enhancing ? '/action_types/enhancing' : '/action_types/alchemy';
+        const gear = mooncakeActionGear(type, loadout);
+        if ((Number(loadout) > 0 && !gear.loadout) || !gear.belt ||
+            !mooncakeTalismanStats(gear.belt, gear.stones, type).conservation) return;
+        mooncakeScheduleConservationEffect(secondary.hrid, enhancing ? 'protection' : 'catalyst');
+    }
+
+    function mooncakeEnsureConservationStyle() {
+        if (document.getElementById('mooncake-conservation-style')) return;
+        const style = document.createElement('style');
+        style.id = 'mooncake-conservation-style';
+        style.textContent = `
+            .mooncake-conservation-preview {
+                position:absolute; inset:0; pointer-events:none; display:grid; align-content:center;
+                background:#202139; border-radius:5px; overflow:hidden; padding:0 3px;
+            }
+            .mooncake-conservation-sample {
+                position:relative; display:grid; place-items:center; height:21px; width:100%; max-width:380px;
+                margin:auto; background:linear-gradient(90deg,var(--color-progress,#a272e4) 57%,var(--color-empty,#d0d0d0) 57%);
+                color:#142235; font:700 13px/21px system-ui; border-radius:4px;
+            }
+            [class*="Header_progressBarContainer"]:has(> .mooncake-conservation) { position:relative; }
+            .mooncake-conservation {
+                position:absolute; inset:0; width:100%; height:100%; z-index:2;
+                pointer-events:none; user-select:none;
+            }
+        `;
+        document.head.appendChild(style);
+    }
+
+    function mooncakePlayConservationEffect(bar, itemHrid, kind, preview = null) {
+        // Keep the effect out of the game's clipped, animated progress layer.
+        // A single small canvas avoids separate filters, masks and animated
+        // layers for every highlight. Native text and hit targets stay intact.
+        const host = preview ? bar : bar.parentElement;
+        const rect = bar.getBoundingClientRect();
+        const { width, height } = rect;
+        if (!host || width < 2 || height < 2) {
+            preview?.remove();
+            return;
+        }
+        const text = bar.querySelector('[class*="ProgressBar_text"]');
+        const center = width / 2;
+        let middle = preview ? 20 : 0;
+        for (const child of text?.children || []) {
+            const box = child.getBoundingClientRect();
+            if (!box.width) continue;
+            middle = Math.max(middle, rect.left + center - box.left, box.right - rect.left - center);
+        }
+        const available = Math.max(0, center - (middle || 36) - 4);
+        const size = Math.max(10, Math.min(14, Math.round(height * .66), Math.floor(available / (isZH ? 2.6 : 4.1))));
+        const layer = document.createElement('canvas');
+        const scale = Math.min(2, window.devicePixelRatio || 1);
+        layer.width = Math.ceil(width * scale);
+        layer.height = Math.ceil(height * scale);
+        const base = layer.cloneNode();
+        const ink = base.getContext('2d', { willReadFrequently:true });
+        const ctx = layer.getContext('2d', { willReadFrequently:true });
+        if (!ctx || !ink) {
+            preview?.remove();
+            return;
+        }
+        layer.className = 'mooncake-conservation';
+        layer.setAttribute('aria-hidden', 'true');
+        for (const c of [ink, ctx]) c.scale(layer.width / width, layer.height / height);
+
+        // Rasterize the fixed artwork and labels once. The clear gap is based
+        // on the actual timer and mascot, including very narrow mobile bars.
+        const star = (c, x, y, r) => {
+            c.beginPath();
+            for (let i = 0; i < 8; i++) {
+                const a = i * Math.PI / 4;
+                const d = i % 2 ? r * .38 : r;
+                c.lineTo(x + Math.cos(a) * d * .85, y + Math.sin(a) * d);
+            }
+            c.closePath();
+            c.fill();
+        };
+        ink.font = 'bold ' + size + 'px Arial, "Microsoft YaHei", sans-serif';
+        ink.textBaseline = 'middle';
+        const name = getItemName(itemHrid);
+        const group = kind === 'catalyst' ? (isZH ? '催化剂' : 'Catalyst') :
+            itemHrid === '/items/mirror_of_protection' ? (isZH ? '保护镜' : 'Mirror') : (isZH ? '保护' : 'Protect');
+        const pad = Math.round(size * .43);
+        const fits = str => ink.measureText(str).width + pad <= available;
+        const title = isZH ? '节用' : 'Saved!';
+        const label = fits(title) ? title : '';
+        const saved = [name, group, ''].filter(s => !s.includes('_')).map(s => s ? s + ' ×1' : '×1').find(fits) || '';
+        const y = height / 2;
+        const labelWidth = ink.measureText(label).width;
+        const withStar = pad + size * 1.12 + labelWidth <= available;
+        const left = pad + (withStar ? size * 1.12 : 0);
+        const freeLeft = left + labelWidth;
+        const freeRight = pad + ink.measureText(saved).width;
+
+        const backdrop = ink.createLinearGradient(0, 0, width, 0);
+        const edge = available / width;
+        const solid = Math.min(edge, Math.max(edge * .67, freeLeft / width, freeRight / width));
+        for (const [offset, color] of [[0, '#063d38'], [solid, '#086353f5'], [edge, '#21dda900'],
+            [1 - edge, '#21dda900'], [1 - solid, '#086353f5'], [1, '#063d38']]) {
+            backdrop.addColorStop(offset, color);
+        }
+        ink.fillStyle = backdrop;
+        ink.strokeStyle = '#95ffd4';
+        ink.beginPath();
+        if (ink.roundRect) ink.roundRect(.5, .5, width - 1, height - 1, 4);
+        else ink.rect(.5, .5, width - 1, height - 1);
+        ink.fill();
+        ink.stroke();
+
+        if (withStar) {
+            ink.fillStyle = '#ffd664';
+            star(ink, pad + size * .44, y, size * .55);
+        }
+        ink.fillStyle = '#fff1aa';
+        ink.fillText(label, left, y + .5);
+        ink.fillStyle = '#effff6';
+        ink.textAlign = 'right';
+        ink.fillText(saved, width - pad, y + .5);
+        const glints = [];
+        for (const [start, right] of [[freeLeft, false], [freeRight, true]]) {
+            if (available - start < size * 2.4) continue;
+            for (const ratio of [.3, .75]) {
+                const x = start + (available - start) * ratio;
+                glints.push({ x:right ? width - x : x, y:height * (ratio < .5 ? .4 : .65),
+                    radius:size * (ratio < .5 ? .46 : .3), delay:(right ? 440 : 120) + (ratio < .5 ? 0 : 120) });
+            }
+        }
+        const shine = ctx.createLinearGradient(-36, 0, 36, 0);
+        for (const [offset, color] of [[0,'#adffe000'], [.42,'#adffe05c'], [.5,'#fffbb3c4'], [.58,'#adffe05c'], [1,'#adffe000']]) {
+            shine.addColorStop(offset, color);
+        }
+
+        const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        const owner = mooncakeCharacterId;
+        const started = performance.now();
+        let last = -100;
+        const remove = () => (preview || layer).remove();
+        const timeout = setTimeout(remove, 1760);
+        const draw = now => {
+            const t = Math.max(0, now - started);
+            if (!layer.isConnected || !bar.isConnected || document.hidden || owner !== mooncakeCharacterId || t >= 1750) {
+                clearTimeout(timeout);
+                remove();
+                return;
+            }
+            if (!reduced) requestAnimationFrame(draw);
+            if (t - last < 30 || (last >= 1150 && t < 1340)) return;
+            last = t;
+            ctx.clearRect(0, 0, width, height);
+            const alpha = reduced ? 1 : Math.min(1, .35 + t / 160, (1750 - t) / 410);
+            ctx.globalAlpha = alpha;
+            ctx.drawImage(base, 0, 0, width, height);
+            if (reduced) return;
+            if (t < 720 && available > 2) {
+                const x = (width + 72) * (1 - (1 - t / 720) ** 2) - 36;
+                ctx.save();
+                ctx.globalAlpha = alpha * .65;
+                ctx.beginPath();
+                ctx.rect(2, 1, available - 2, height - 2);
+                ctx.rect(width - available, 1, available - 2, height - 2);
+                ctx.clip();
+                ctx.translate(x, 0);
+                ctx.transform(1, 0, -.4, 1, 0, 0);
+                ctx.fillStyle = shine;
+                ctx.fillRect(-36, 0, 72, height);
+                ctx.restore();
+            }
+            ctx.fillStyle = '#fff8bf';
+            for (const spark of glints) {
+                const phase = (t - spark.delay) / 580;
+                if (phase <= 0 || phase >= 1) continue;
+                const intensity = Math.sin(phase * Math.PI);
+                ctx.globalAlpha = alpha * intensity;
+                star(ctx, spark.x, spark.y - phase * 3, spark.radius * intensity);
+            }
+        };
+        host.querySelector(':scope > .mooncake-conservation')?.remove();
+        host.appendChild(layer);
+        draw(started);
+    }
+
+    function mooncakeScheduleConservationEffect(itemHrid, kind) {
+        const owner = mooncakeCharacterId;
+        const started = performance.now();
+        requestAnimationFrame(() => {
+            if (document.hidden || owner !== mooncakeCharacterId || config.features.conservationEffect === false ||
+                performance.now() - started > 500) return;
+            const selector = '[class*="Header_currentAction"] [class*="Header_progressBarContainer"] > [class*="ProgressBar_progressBar"]';
+            const bar = [...document.querySelectorAll(selector)].find(mooncakeIsVisibleElement);
+            if (!bar) return;
+            mooncakeEnsureConservationStyle();
+            mooncakePlayConservationEffect(bar, itemHrid, kind);
+        });
+    }
+
+    function mooncakePreviewConservationEffect(row) {
+        mooncakeEnsureConservationStyle();
+        const copy = row.firstElementChild;
+        copy.style.position = 'relative';
+        copy.querySelector('.mooncake-conservation-preview')?.remove();
+        const preview = document.createElement('span');
+        preview.className = 'mooncake-conservation-preview';
+        preview.setAttribute('aria-hidden', 'true');
+        preview.innerHTML = '<span class="mooncake-conservation-sample"><span>3.2s</span></span>';
+        copy.appendChild(preview);
+        mooncakePlayConservationEffect(preview.firstElementChild, '/items/mirror_of_protection', 'protection', preview);
     }
 
     function mooncakeReplaceEnhanceHashLevel(hash, level) {
@@ -43750,6 +44081,7 @@
             case 'action-queue-quick-order': return mooncakeIsActionQueueQuickOrderEnabled();
             case 'enhancing-community-buff': return mooncakeIsEnhancingCommunityBuffEnabled();
             case 'enhancement-level-style': return mooncakeIsEnhancementLevelStyleEnabled();
+            case 'conservation-effect': return config.features.conservationEffect !== false;
             case 'enhancement-stop-reminder': return mooncakeIsEnhancementStopReminderEnabled();
             default: return false;
         }
@@ -43782,6 +44114,11 @@
             case 'action-queue-quick-order': mooncakeSetActionQueueQuickOrderEnabled(enabled); break;
             case 'enhancing-community-buff': mooncakeSetEnhancingCommunityBuffEnabled(enabled); break;
             case 'enhancement-level-style': mooncakeSetEnhancementLevelStyleEnabled(enabled); break;
+            case 'conservation-effect':
+                config.features.conservationEffect = !!enabled;
+                saveConfig();
+                if (!enabled) document.querySelectorAll('[class*="Header_currentAction"] .mooncake-conservation').forEach(node => node.remove());
+                break;
             case 'enhancement-stop-reminder': mooncakeSetEnhancementStopReminderEnabled(enabled); break;
             default: return false;
         }
@@ -45506,6 +45843,7 @@
                 ${scope} [data-mooncake-settings-enhance-row="queue-next"] { grid-area:queue-next; }
                 ${scope} [data-mooncake-settings-enhance-row="buff"] { grid-area:buff; }
                 ${scope} [data-mooncake-settings-enhance-row="style"] { grid-area:style; }
+                ${scope} [data-mooncake-settings-enhance-row="conservation"] { grid-column:1 / -1; }
                 ${scope} [data-mooncake-settings-enhance-row="reminder"] { grid-area:reminder; }
                 ${scope} [data-mooncake-settings-enhance-row="reminder-level"] { grid-area:reminder-level; }
                 ${scope} [data-mooncake-settings-enhance-row="base-cost"] { grid-area:base-cost; border-top:0; }
@@ -45901,6 +46239,15 @@
         communityBuffRow.setAttribute('data-mooncake-settings-enhance-row', 'buff');
         const enhancementLevelStyleRow = mooncakeCreateEnhancementSettingsToggle('enhancement-level-style', isZH ? '强化等级美化' : 'Enhancement level styling', isZH ? '按等级分级着色。' : 'Color enhancement levels by tier.');
         enhancementLevelStyleRow.setAttribute('data-mooncake-settings-enhance-row', 'style');
+        const conservationRow = mooncakeCreateEnhancementSettingsToggle(
+            'conservation-effect', isZH ? '节用特效' : 'Conservation effect',
+            isZH ? '省下保护物品或催化剂时，行动条闪光提示。' : 'Light up the action bar when protection or a catalyst is saved.',
+            '', 'div'
+        );
+        conservationRow.setAttribute('data-mooncake-settings-enhance-row', 'conservation');
+        const previewConservation = mooncakeAddSettingsManagerButton(conservationRow, 'data-mooncake-preview-conservation',
+            isZH ? '预览节用特效' : 'Preview conservation effect', () => mooncakePreviewConservationEffect(conservationRow));
+        previewConservation.textContent = isZH ? '预览' : 'Preview';
         const enhancementStopReminderRow = mooncakeCreateEnhancementSettingsToggle('enhancement-stop-reminder', isZH ? '强化等级提醒' : 'Enhancement level alert', isZH ? '低于阈值时放大停止按钮。' : 'Enlarge the stop button below the threshold.');
         enhancementStopReminderRow.setAttribute('data-mooncake-settings-enhance-row', 'reminder');
         const reminderLevelInput = document.createElement('input');
@@ -45994,6 +46341,7 @@
             enhancementLevelStyleRow,
             enhancementStopReminderRow,
             reminderLevelRow,
+            conservationRow,
             baseItemCostPricePolicyRow
         );
 

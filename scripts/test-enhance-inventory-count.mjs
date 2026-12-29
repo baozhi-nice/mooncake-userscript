@@ -42,6 +42,8 @@ assert.equal(h.count(milk.itemHrid, 7), 4, 'must not race a pending correction')
 h.setGame({ ...game, characterItems:[stack(3, 7), stack(4, 7), stack(5, 8)] });
 h.advance(120);
 assert.equal(h.count(milk.itemHrid, 7), 7, 'duplicate stacks must be summed');
+h.context.mooncakeGetInventoryStackIndices(h.context.characterInventoryItems);
+assert.equal(h.count(milk.itemHrid, 7), 7, 'checking conservation must preserve totals for duplicate stacks');
 assert.equal(h.count(milk.itemHrid, 8), 5);
 assert.equal(h.counts.syncReads, reads+1);
 
