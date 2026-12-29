@@ -106,9 +106,12 @@ assert.match(
     /if \(!isMobile && mooncakeYieldMarketHistoryCardToSunny\(target\.currentItem\)\) return null;/,
     'direct card rendering must yield to Sunny before the anchored card is inserted'
 );
+const loadStart = source.indexOf('async function ensureMooncakeMarketHistoryCard(');
+const loadRequest = source.indexOf('await fetchMarketHistories(', loadStart);
+assert(loadStart >= 0 && loadRequest > loadStart);
 assert.match(
-    source,
-    /if \(!mooncakeIsPhoneMarketUi\(\) && mooncakeYieldMarketHistoryCardToSunny\(target\.currentItem\)\) return;/,
+    source.slice(loadStart, loadRequest),
+    /const isPhone = mooncakeIsPhoneMarketUi\(\);\s*if \(!isPhone && mooncakeYieldMarketHistoryCardToSunny\(target\.currentItem\)\) return;/,
     'the async card loader must yield before starting a market-history request'
 );
 

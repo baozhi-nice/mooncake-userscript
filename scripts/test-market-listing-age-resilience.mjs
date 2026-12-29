@@ -51,10 +51,10 @@ if (process.argv.includes('--serve')) {
         'extractItemHridFromElement', 'extractEnhancementLevelFromElement',
         'mooncakeHasVisibleMarketplacePricingSurface', 'mooncakeApplyMarketplaceResponsiveTableLayout',
         'mooncakeGetVisibleMarketplaceOrderBooks', 'mooncakeGetMarketplaceOrderBookRoot', 'mooncakeGetMarketplaceOrderBookTarget',
-        'mooncakeMarketplaceOrderBookMutationNeedsRefresh', 'mooncakeObserveMarketplaceOrderBooks',
+        'mooncakeIsMarketOrderUiMutation', 'mooncakeMarketplaceOrderBookMutationNeedsRefresh', 'mooncakeObserveMarketplaceOrderBooks',
         'mooncakeClearOrderBookRetry', 'mooncakeScheduleOrderBookRetry', 'scheduleMarketplaceOrderBookHourlyWageRefresh',
         'hookEnhancementDetailTable', 'mooncakeMarketplaceSummaryMutationNeedsRefresh',
-        'ensureDocumentMutationObserver', 'subscribeDocumentMutations',
+        'mooncakeIsMarketTileMutation', 'mooncakeIsMarketMetricMutation', 'ensureDocumentMutationObserver', 'subscribeDocumentMutations',
         'mooncakeDeferVisibleRefresh', 'mooncakeFlushVisibleRefreshes',
         'mooncakeIsRangedListingAgeActive', 'mooncakeClearMarketListingAge', 'mooncakeRenderMarketListingAge',
         'mooncakeRemoveMarketplaceInlineListingAges', 'mooncakeIsOrderBookSeparatorRow', 'mooncakeGetNativeOrderBookCells',
@@ -107,6 +107,22 @@ if (process.argv.includes('--serve')) {
     async function reset(){stage.replaceChildren();enabled=true;compact=false;dataAvailable=true;delete window._rwivb;scheduleMarketplaceOrderBookHourlyWageRefresh({force:true});await wait(70);}
     async function run(){const checks=[];document.getElementById('run').disabled=true;async function check(name,body){await reset();const errorCount=errors.length;try{await body();expect(errors.length===errorCount,'控制台错误：'+errors.slice(errorCount).join(' '));checks.push('PASS '+name)}catch(error){checks.push('FAIL '+name+'：'+error.message)}result.textContent=checks.join('\n')}
       await check('离开市场后，整块市场异步加载',async()=>{const root=panel();stage.append(root);await wait(180);complete(root)});
+      await check('购买按钮冷却与挂单弹窗不刷新底表，实际价格变化仍刷新',async()=>{
+        const root=panel();
+        const button=root.querySelector('button');
+        button.parentElement.className='MarketplacePanel_actionButtonContainer__fixture';
+        stage.append(root);await wait(180);complete(root);
+        const before=wageCalls.length;
+        const modal=document.createElement('div');
+        modal.className='Modal_modalContainer__fixture';
+        modal.innerHTML='<div class="MarketplacePanel_modalContent__fixture"><input></div>';
+        button.classList.add('Button_disabled__fixture');root.append(modal);await wait(100);
+        modal.firstChild.append('价格');button.classList.remove('Button_disabled__fixture');await wait(100);
+        expect(wageCalls.length===before,'打开弹窗刷新了底表');
+        root.querySelector('.MarketplacePanel_price__fixture').firstChild.nodeValue='8050K';
+        modal.remove();await wait(170);complete(root);
+        expect(wageCalls.length===before+2,'混合批次遗漏价格或多次刷新');
+      });
       await check('隐藏旧市场不挡住当前时长列',async()=>{const hidden=panel({hidden:true});stage.append(hidden);const root=panel();stage.append(root);await wait(180);complete(root);expect(!headers(hidden).length,'写入了隐藏市场')});
       await check('弹出市场优先；物品和等级取自同一面板',async()=>{const background=panel({item:'milk',level:12});stage.append(background);const modal=document.createElement('div');modal.className='MainPanel_marketplaceModalContent__fixture';const root=panel({level:7});modal.append(root);stage.append(modal);await wait(180);complete(root);expect(!headers(background).length,'后台表格抢占刷新');expect(lastTarget.itemHrid==='/items/kraken_fang'&&lastTarget.level===7,'读取了后台物品或等级');expect(wageCalls.at(-1)?.table.closest('.MainPanel_marketplaceModalContent__fixture'),'工时刷新不在当前弹窗')});
       await check('预览延迟出现时保留表头与占位符',async()=>{const root=panel({withPreview:false});stage.append(root);await wait(100);complete(root,true);root.prepend(preview());await wait(180);complete(root)});

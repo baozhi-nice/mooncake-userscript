@@ -6,7 +6,7 @@ import { settlePricingBrowserFrames } from './lib/market-pricing-test-support.mj
 const source = await readEnhancementSource();
 const names = [
     'mooncakeGetDocumentMutationContext', 'mooncakeQueryDocumentRoots',
-    'ensureDocumentMutationObserver', 'subscribeDocumentMutations',
+    'mooncakeIsMarketTileMutation', 'mooncakeIsMarketMetricMutation', 'ensureDocumentMutationObserver', 'subscribeDocumentMutations',
     'mooncakeHandleEnhancementLevelStyleMutations', 'mooncakeQueueEnhancementLevelStyleRoot',
     'mooncakeHandleLazyEnhancementMutations', 'mooncakeLazyEnhancementNodeTouchesFeature',
     'mooncakeIsLazyEnhancementInternalNode', 'mooncakeHandleEnhancementStopMutations',
@@ -260,6 +260,46 @@ async function run(){document.getElementById('run').disabled=true;const checks=[
         '移动或更新等级被遗漏');
     expect(comparisons <= cards.length * 2, '同级节点之间发生逐对扫描');
     observer.disconnect();
+ });
+ await check('市场搜索只更新等级样式，混合批次仍处理新增挂单与原生报价',async()=>{
+    stage.innerHTML='<section class="MarketplacePanel_itemSelection__fixture"></section><table class="MarketplacePanel_orderBooksContainer__fixture"><tbody><tr><td>1M</td></tr></tbody></table>';
+    await wait(30);
+    const list=document.createElement('div');
+    list.className='MarketplacePanel_marketItems__fixture';
+    const tiles=Array.from({length:100},()=>{
+        const tile=document.createElement('div');
+        tile.className='Item_itemContainer__fixture';
+        tile.innerHTML='<span class="Item_enhancementLevel__fixture">+7</span>';
+        return tile;
+    });
+    let styled=0;
+    const stop=subscribeDocumentMutations('enhancement-level-style',records=>styled+=records.length);
+    const before=calls['market-detail'],external=calls['external-module'];
+    try {
+        list.append(...tiles);
+        stage.firstChild.append(list);
+        await wait(30);
+        tiles.forEach(tile=>tile.remove());
+        await wait(30);
+        expect(styled===101&&calls['external-module']>external,'丢失等级样式或扩展通知');
+        expect(calls['market-detail']===before,'搜索触发了后台市场刷新');
+        list.append(...tiles);
+        const modal=document.createElement('div');
+        modal.className='MarketplacePanel_modalContent__fixture';
+        stage.append(modal);
+        await wait(30);
+        expect(calls['market-order-economics']===before+1,'同批新增的挂单被过滤');
+        const metric=document.createElement('td');
+        metric.className='order-book-hourly-wage-cell';
+        stage.querySelector('tr').append(metric);
+        await wait(30);
+        expect(calls['market-detail']===before+1,'自写工时触发了整表刷新');
+        metric.textContent='2M/h';
+        stage.querySelector('td').textContent='2M';
+        list.remove();
+        await wait(30);
+        expect(calls['market-detail']===before+2,'同批原生报价更新丢失');
+    } finally {stop()}
  });
  ${benchmark}
  result.textContent=(checks.some(line=>line.startsWith('FAIL'))?'FAILED':'PASS ALL')+' · '+checks.filter(line => /^(PASS|FAIL)/.test(line)).length+'\\n'+checks.join('\\n');document.getElementById('run').disabled=false;

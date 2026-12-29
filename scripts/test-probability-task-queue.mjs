@@ -79,6 +79,65 @@ console.log('PASS interactive work takes the next worker slot and waiting histor
 
 {
     const h = createProbabilityHarness(version), c = h.context;
+    const pending = c.prewarmEnhancelateLevels('/items/current', [7], { includeExact: true, startLevel: 3 });
+    const other = c.prewarmEnhancelateLevels('/items/other_85', [7]);
+    h.tick();
+    assert.equal(h.posts[0].context.itemLevel, 85);
+    const key = c.buildEnhancelateCacheKey(7, 6, 90, c.player);
+    const ordinary = c.enhancelateWorkerInFlight.get(key);
+    const exact = c.enhancelateWorkerInFlight.get('exact:' + key);
+    // A synchronous quote for a different profile must not complete this one.
+    c.Enhancelate('/items/current', 7, 6, { champion_achievement: false });
+    assert.equal(c.mooncakeProbabilityTasks.queue.size, 18);
+    c.Enhancelate('/items/current', 7, 6);
+    assert.equal(c.mooncakeProbabilityTasks.queue.size, 16);
+    assert.deepEqual(await Promise.all([ordinary, exact]), [true, true]);
+    assert(c.enhancelateWorkerInFlight.has(key + ':start=3'));
+    await h.drain();
+    assert.deepEqual(await Promise.all([pending, other]), [true, true]);
+    const sent = h.posts.flatMap(post => post.jobs.map(job => job.key));
+    assert.equal(sent.length, 22);
+    assert(!sent.includes(key) && !sent.includes('exact:' + key), 'synchronously priced jobs were sent to the worker again');
+    assert(sent.includes(key + ':start=3'));
+    assert.equal(c.enhancelateWorkerInFlight.size, 0);
+    assert.equal(c.mooncakeProbabilityTasks.dispatch, null);
+}
+{
+    const h = createProbabilityHarness(version), c = h.context;
+    const pending = c.prewarmEnhancelateLevels('/items/current', [7], { includeExact: true });
+    h.tick();
+    for (let protect = 2; protect <= 7; protect++) c.Enhancelate('/items/current', 7, protect);
+    c.enhancelateWorker.onerror();
+    assert.equal(c.mooncakeProbabilityTasks.queue.size, 0, 'worker failure requeued already completed results');
+    await h.drain();
+    assert.equal(await pending, true);
+    assert.equal(c.enhancelateWorkerInFlight.size, 0);
+}
+console.log('PASS synchronous order-book quotes retire matching queued jobs and avoid retrying completed work');
+
+{
+    const h = createProbabilityHarness(version), c = h.context;
+    const queue = c.mooncakeProbabilityTasks.queue;
+    let traversals = 0;
+    queue.values = () => { traversals++; return Map.prototype.values.call(queue); };
+    const background = c.mooncakeEnsureEnhancementRoutePrewarm('/items/history_85', 12, { priority: 'background' });
+    const foreground = c.mooncakeEnsureEnhancementRoutePrewarm('/items/current', 14);
+    h.tick();
+    assert.equal(h.posts[0].context.itemLevel, 90);
+    const promoted = c.prewarmEnhancelateLevels('/items/current_85', [8]);
+    h.deliver();
+    h.tick();
+    assert.equal(h.posts[1].context.itemLevel, 85, 'a promoted task waited behind the previous interactive burst');
+    assert(h.posts[1].jobs.every(job => job.stopAt === 8 && !job.exact));
+    await h.drain();
+    assert.deepEqual(await Promise.all([background.promise, foreground.promise, promoted]), [true, true, true]);
+    assert(traversals <= 2, 'the full queue was traversed repeatedly without any new work');
+    assert.equal(c.mooncakeProbabilityTasks.dispatch, null);
+}
+console.log('PASS a promoted profile immediately updates dispatch order without rebuilding it on every batch');
+
+{
+    const h = createProbabilityHarness(version), c = h.context;
     const first = c.prewarmEnhancelateLevels('/items/a', [12]);
     c.player = { ...c.player, glove_bonus: 25, community_enhancing_speed_bonus: 10 };
     const speed = c.prewarmEnhancelateLevels('/items/b', [12]);

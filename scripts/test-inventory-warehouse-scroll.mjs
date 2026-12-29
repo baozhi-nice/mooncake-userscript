@@ -87,6 +87,7 @@ header { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
 <button id="upgrade">强化结果更新</button><button id="combat">切换战斗</button>
 <button id="lock">锁定装备</button>
 <button id="handoff">运行强化异步更新检查</button>
+<button id="duplicates">运行同装备队列去重检查</button>
 <button id="incremental">运行队列刷新与收起检查</button>
 <button id="navigation">运行分区切换检查</button>
 <label><input id="update-on-press" type="checkbox">按住分区时更新数量</label>
@@ -375,6 +376,42 @@ document.getElementById('handoff').onclick = async () => {
         }
         result.textContent='PASS '+checks.length+' 项\n'+checks.join('\n');
     } catch(error) {result.textContent='FAIL: '+error.message;console.error(error);}
+};
+
+document.getElementById('duplicates').onclick = async () => {
+    try {
+        mount(630,840,5,true);
+        const [first,second] = model.queueSection.sourceQueue.equipment;
+        const base = new Map(owner.props.characterItemMap);
+        const stack = base.get(first.itemHrid + ':3');
+        base.delete(first.itemHrid + ':3');
+        base.delete(second.itemHrid + ':3');
+        second.itemHrid = first.itemHrid;
+        second.enhancementLevel = 0;
+        const cards = () => [...stage.querySelectorAll('[data-mooncake-warehouse-queue-preview-item] .Item_item__fixture')];
+        const other = cards().slice(2);
+        let active;
+        for (const level of [0,1,0]) {
+            first.enhancementLevel = level;
+            const items = new Map(base);
+            for (const n of level ? [0,1] : [0]) {
+                const hash = stack.itemHrid + ':' + n;
+                items.set(hash,{...stack,hash,id:stack.id+n,enhancementLevel:n,count:n ? 1 : 4-level});
+            }
+            updateProps({characterItemMap:items});
+            syncQueue(); await frame();
+            const shown = cards();
+            assert(stage.querySelector('.mooncake-warehouse-queue-preview-count').textContent==='4','显示去重改变了行动数');
+            assert(shown.map(card=>card.querySelector('.Item_count__fixture').textContent).join(',')===
+                (level?'1,3,1,1,100':'4,1,1,100'),'同级未合并、异级未拆分或重复累计了库存');
+            active ??= shown[0];
+            assert(active===shown[0] && other.every((card,i)=>card===shown[i+1+level]),'合并或拆分重建了其他卡片');
+            const before = actionLog.length;
+            active.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2}));
+            assert(actionLog.length===before+1 && actionLog.at(-1).args[1]===stack.itemHrid+':'+level,'右键未使用当前等级的库存');
+        }
+        result.textContent='PASS\n同装备两条行动仅显示一次库存 4，强化升至 +1 后拆分，回到 +0 后重新合并，行动数、卡片与右键正常';
+    } catch (error) { result.textContent='FAIL: '+error.message; console.error(error); }
 };
 
 document.getElementById('incremental').onclick = async () => {

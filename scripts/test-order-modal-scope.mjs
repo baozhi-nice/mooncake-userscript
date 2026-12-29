@@ -42,6 +42,9 @@ const names = [
     'hookMooncakeOrderModalEconomics'
 ];
 if (source.includes('function mooncakeObserveOrderModal(')) names.push('mooncakeObserveOrderModal');
+if (source.includes('MOONCAKE_ORDER_OWNED_SELECTOR')) names.push(
+    'mooncakeGetMarketplaceNavigationButtonText', 'mooncakeShouldIgnoreMarketplaceClick', 'hookMarketplaceClick'
+);
 if (source.includes('function mooncakeEnsureOrderPriceActions(')) names.push(
     'mooncakeEnsureOrderPriceActions', 'mooncakeEnsurePriceActionStyle', 'mooncakeAdjustOrderPrice',
     'mooncakeOrderPriceOwner', 'mooncakeReadOrderPriceDraft', 'mooncakeOrderPriceAfterAction',
@@ -90,7 +93,7 @@ const mooncakeEvaluateEnhancementEconomics=()=>({combinedColor:'#a0e0c8'}),moonc
 const mooncakeGetOrderModalTradeOffProtectSuffix=()=>'',mooncakeBuildOrderModalEconomicsTooltip=()=>'<b>测试工时明细</b>';
 const mooncakeEnsureEnhancementRoutePrewarm=()=>({ready:true});
 const hideTooltip=()=>{};
-const bindTooltip=(node,html)=>{node.title=html.replace(/<[^>]+>/g,'')};
+const bindTooltip=(node,html)=>{node._mooncakeTooltipHtml=html};
 const formatMoney=value=>(value/1e6).toFixed(2)+'M',mooncakeFormatSignedHourlyWage=value=>(value>0?'+':'')+formatMoney(value);
 const mooncakeBindNonNegativeHourlyInput=()=>{},mooncakeGetOrderTargetHourlyM=()=>12;
 function subscribeDocumentMutations(name,callback){const observer=new MutationObserver(callback);observer.observe(document.body,{childList:true,subtree:true});}
@@ -135,6 +138,31 @@ function verifyGuide(content,label='最优兑换'){
 }
 async function check(name,fn){host.replaceChildren();await pause(100);resetQuotes();try{await fn();passed++;result.textContent+='PASS '+name+'\n';}catch(error){failures.push(name+': '+error.message);result.textContent+='FAIL '+name+': '+error.message+'\n';}}
 async function run(){document.getElementById('run').disabled=true;result.textContent='';passed=0;failures.length=0;
+ if(typeof hookMarketplaceClick==='function'){
+  await check('买卖盘、各等级汇总和新挂牌不触发背景市场刷新，普通刷新仍生效',async()=>{
+    host.innerHTML='<div class="MarketplacePanel_marketplacePanel__fixture">'+
+      '<div class="MarketplacePanel_newListingButtonsContainer__fixture"><button>新购买挂牌</button></div>'+
+      '<div class="MarketplacePanel_orderBooksContainer__fixture"><button>购买</button><button>Sell</button></div>'+
+      '<table class="MarketplacePanel_itemSummaryTable__fixture"><tbody><tr><td><button><span class="MarketplacePanel_actionButtonText__fixture">购买</span></button></td></tr></tbody></table>'+
+      '<div class="MarketplacePanel_modalContent__fixture"><button>+5</button></div><button id="refresh">刷新</button></div>';
+    host.querySelectorAll('button:not(#refresh)').forEach(button=>(button.firstElementChild||button).click());
+    await pause(400);
+    expect(!refreshes&&!jumps&&!_marketClickGeneration,'误刷新市场或误记等级');
+    host.querySelector('#refresh').click();
+    expect(refreshes===1&&jumps===1,'正常市场刷新被拦截');
+  });
+  await check('新弹窗只绑定一次，调价区和工时行没有再次触发全页扫描',async()=>{
+    const content=listing();const before=scans;
+    host.append(wrap(content));await pause(360);
+    const row=verify(content);
+    expect(scans===before,'打开弹窗时进行了全页扫描');
+    const tooltip=row.querySelector('.mooncake-order-economics-metric')._mooncakeTooltipHtml;
+    expect(typeof tooltip==='function'&&tooltip().includes('测试工时明细'),'未按需保留工时明细');
+    content.querySelector('[data-mooncake-order-target-hourly]').remove();
+    await pause(280);verify(content);
+    expect(scans===before,'恢复目标工时时重新扫描了全页');
+  });
+ }
  if(typeof mooncakeEnsureOrderPriceActions==='function') {
   await check('调价单独排在单价和工时之间，保留原生价格提示',async()=>{
    for(const title of ['购买挂牌','出售挂牌']){
@@ -314,6 +342,16 @@ async function run(){document.getElementById('run').disabled=true;result.textCon
  });
  host.replaceChildren(market(listing({hrid:'material',level:0})));await pause(350);document.getElementById('run').disabled=false;
  result.textContent+='\n'+(failures.length?'FAIL '+failures.length:'PASS ALL '+passed);}
+const MOONCAKE_MARKET_INJECTED_SELECTOR='.fixture-injected';
+const mooncakeIsQ7MarketNavigationClick=()=>false,mooncakeTouchListingTimeMarket=()=>{};
+let jumps=0,refreshes=0,_pendingMarketJumpFollowupTimer=0,_marketClickGeneration=0,scans=0;
+const scheduleMooncakeMarketJumpHelpers=()=>jumps++,ensureMooncakeMarketJumpHelpers=()=>jumps++;
+const scheduleMooncakeMarketHistoryCard=()=>{},scheduleMarketplaceHourlyWageRefresh=()=>refreshes++;
+if(typeof hookMarketplaceClick==='function'){
+ const queryRoots=mooncakeQueryDocumentRoots;
+ mooncakeQueryDocumentRoots=selector=>{scans++;return queryRoots(selector)};
+ hookMarketplaceClick();
+}
 document.getElementById('run').onclick=run;hookMooncakeOrderModalEconomics();host.append(market(listing()));
 })();</script></html>`;
 const server=createServer((request,response)=>{response.setHeader('Cache-Control','no-store');response.setHeader('Content-Type','text/html; charset=utf-8');response.end(html);});

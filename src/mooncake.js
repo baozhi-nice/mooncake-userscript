@@ -1266,6 +1266,40 @@
         return mooncakeActiveDocumentMutationContext?.query(selector) || [...document.querySelectorAll(selector)];
     }
 
+    // No structural module consumes our own table labels or values. Keep
+    // native price/quantity mutations, including replacements in the same row.
+    function mooncakeIsMarketMetricMutation(mutation) {
+        const metric = '.order-book-hourly-wage-cell, .order-book-hourly-wage-header, .mooncake-market-inline-hourly-wage, ' +
+            '.mooncake-listing-age-cell, .mooncake-listing-age-header, .mooncake-market-inline-listing-age, [data-mooncake-summary-hourly-cell]';
+        if (mutation.target.matches?.(metric)) return true;
+        if (mutation.target.tagName !== 'TR' && mutation.target.tagName !== 'TD') return false;
+        for (const nodes of [mutation.addedNodes, mutation.removedNodes]) {
+            for (const node of nodes) if (!node.matches?.(metric)) return false;
+        }
+        return true;
+    }
+
+    // Search mounts a result list on the first character, then changes up
+    // to 100 sibling tiles in one commit. Keep the raw records for level
+    // styling and extensions, and route mixed records as usual.
+    function mooncakeIsMarketTileMutation(mutation) {
+        if (mutation.type !== 'childList') return false;
+        const cls = mutation.target.getAttribute?.('class') || '';
+        const list = cls.includes('MarketplacePanel_marketItems');
+        const selection = !list && /MarketplacePanel_itemSelection(?:__|\s|$)/.test(cls);
+        if (!list && !selection) return false;
+        for (const nodes of [mutation.addedNodes, mutation.removedNodes]) {
+            for (const node of nodes) {
+                if (!(node instanceof Element)) return false;
+                if (list) {
+                    if (!node.matches('[class*="Item_itemContainer"]')) return false;
+                } else if (!node.matches('[class*="MarketplacePanel_marketItems"]') ||
+                    node.querySelector(':scope > :not([class*="Item_itemContainer"])')) return false;
+            }
+        }
+        return true;
+    }
+
     function ensureDocumentMutationObserver() {
         if (documentMutationObserver || !document.body) return;
         // Both enhancement predicates check the node, ancestors and descendants.
@@ -1285,17 +1319,21 @@
             }
             return false;
         };
-        documentMutationObserver = new MutationObserver((mutations) => {
+        documentMutationObserver = new MutationObserver((records) => {
+            const mutations = records.filter(record =>
+                !mooncakeIsMarketTileMutation(record) && !mooncakeIsMarketMetricMutation(record));
             const previous = mooncakeActiveDocumentMutationContext;
             const context = mooncakeGetDocumentMutationContext(mutations);
             mooncakeActiveDocumentMutationContext = context;
             try {
                 for (const subscriber of [...documentMutationSubscribers.values()]) {
                     const { name, callback, relevant } = subscriber;
+                    const changes = subscriber.rawRecords ? records : mutations;
+                    if (!changes.length) continue;
                     if (documentMutationSubscribers.get(name) !== subscriber || !context.affects(subscriber.domain)) continue;
                     try {
-                        if (relevant && !touches(mutations, relevant)) continue;
-                        callback(mutations);
+                        if (relevant && !touches(changes, relevant)) continue;
+                        callback(changes);
                     } catch (error) {
                         console.error(`[Better Loot Tracker] DOM observer subscriber failed: ${name}`, error);
                     }
@@ -1318,7 +1356,9 @@
         };
         const relevant = name === 'lazy-enhancement' ? mooncakeLazyEnhancementNodeTouchesFeature
             : name === 'enhancement-stop-reminder' ? mooncakeEnhancementStopMutationRelevant : null;
-        const subscriber = { name, domain: domains[name], callback, relevant };
+        const domain = domains[name];
+        const rawRecords = !domain && !relevant && name !== 'mooncake-inventory-warehouse';
+        const subscriber = { name, domain, callback, relevant, rawRecords };
         documentMutationSubscribers.set(name, subscriber);
         ensureDocumentMutationObserver();
         return () => {
@@ -13606,12 +13646,13 @@
 
     const mooncakeProbabilityTasks = {
         queue: new Map(), timer: 0, active: null, generation: 0,
-        sequence: 0, interactiveBatches: 0, cacheEpoch: 0
+        sequence: 0, interactiveBatches: 0, cacheEpoch: 0, dispatch: null
     };
 
     function cacheEnhancelateResult(key, value) {
         if (!enhancelateCache.has(key) && enhancelateCache.size >= ENHANCELATE_CACHE_LIMIT) mooncakeProbabilityTasks.cacheEpoch++;
         mooncakeSetBoundedMapEntry(enhancelateCache, key, value, ENHANCELATE_CACHE_LIMIT);
+        mooncakeSettleProbabilityTask(mooncakeProbabilityTasks.queue.get(key), true);
     }
 
     function cacheMooncakeExactEnhancelateResult(key, value) {
@@ -13622,6 +13663,7 @@
             value,
             MOONCAKE_EXACT_ENHANCELATE_CACHE_LIMIT
         );
+        mooncakeSettleProbabilityTask(mooncakeProbabilityTasks.queue.get(key), true);
     }
 
     function mooncakeClearTraditionalEnhancementRiskPriceCaches() {
@@ -13692,6 +13734,13 @@
     const enhancelateWorkerInFlight = new Map();
 
     function mooncakeSettleProbabilityTask(task, success) {
+        if (!task) return;
+        // A synchronous order-book quote can fill both the ordinary and
+        // exact caches while those same keys are still waiting for a worker.
+        if (mooncakeProbabilityTasks.queue.get(task.job.key) === task) {
+            mooncakeProbabilityTasks.queue.delete(task.job.key);
+            if (!mooncakeProbabilityTasks.queue.size) mooncakeProbabilityTasks.dispatch = null;
+        }
         if (enhancelateWorkerInFlight.get(task.job.key) === task.promise) enhancelateWorkerInFlight.delete(task.job.key);
         task.resolve(success);
     }
@@ -13702,6 +13751,7 @@
         mooncakeProbabilityTasks.timer = 0;
         for (const task of mooncakeProbabilityTasks.queue.values()) mooncakeSettleProbabilityTask(task, false);
         mooncakeProbabilityTasks.queue.clear();
+        mooncakeProbabilityTasks.dispatch = null;
         for (const task of mooncakeProbabilityTasks.active?.tasks || []) mooncakeSettleProbabilityTask(task, false);
         mooncakeProbabilityTasks.active = null;
         for (const pending of enhancelateWorkerPending.values()) pending(false);
@@ -13732,22 +13782,39 @@
     }
 
     function mooncakeRunProbabilityTasks() {
-        mooncakeProbabilityTasks.timer = 0;
-        if (mooncakeProbabilityTasks.active || !mooncakeProbabilityTasks.queue.size) return;
+        const state = mooncakeProbabilityTasks;
+        state.timer = 0;
+        if (state.active || !state.queue.size) return;
         if (mooncakeDeferVisibleRefresh('probability-prewarm', mooncakeScheduleProbabilityTasks)) return;
-        const queued = [...mooncakeProbabilityTasks.queue.values()];
+        // Enqueueing and priority promotion advance sequence. Reuse both
+        // traversal orders while draining a burst instead of sorting all
+        // remaining tasks for every batch (or every single fallback solve).
+        if (state.dispatch?.sequence !== state.sequence) {
+            const ordered = [...state.queue.values()].sort((left, right) => left.order - right.order);
+            state.dispatch = {
+                sequence: state.sequence,
+                newest: ordered.filter(task => task.priority > 0).concat(ordered.filter(task => task.priority === 0)),
+                oldest: ordered.reverse()
+            };
+        }
         // Four interactive batches are followed by the oldest waiting work,
         // so history backfill cannot starve while the market is being used.
-        const serveOldest = mooncakeProbabilityTasks.interactiveBatches >= 4;
-        queued.sort((left, right) => serveOldest ? left.order - right.order : left.priority - right.priority || right.order - left.order);
-        const first = queued[0];
+        const serveOldest = state.interactiveBatches >= 4;
+        const queued = serveOldest ? state.dispatch.oldest : state.dispatch.newest;
+        let first;
+        do { first = queued.pop(); } while (state.queue.get(first.job.key) !== first);
         const worker = first.forceMain ? null : getEnhancelateWorker();
-        const tasks = worker ? queued.filter(task => task.profile === first.profile && task.priority === first.priority &&
-            !task.forceMain).slice(0, 8) : [first];
-        for (const task of tasks) mooncakeProbabilityTasks.queue.delete(task.job.key);
-        mooncakeProbabilityTasks.interactiveBatches = serveOldest || first.priority > 0 ? 0 : mooncakeProbabilityTasks.interactiveBatches + 1;
-        const active = { tasks, generation: mooncakeProbabilityTasks.generation };
-        mooncakeProbabilityTasks.active = active;
+        const tasks = [first];
+        for (let i = queued.length - 1; worker && i >= 0 && tasks.length < 8; i--) {
+            const task = queued[i];
+            if (task.profile === first.profile && task.priority === first.priority &&
+                !task.forceMain && state.queue.get(task.job.key) === task) tasks.push(task);
+        }
+        for (const task of tasks) state.queue.delete(task.job.key);
+        if (!state.queue.size) state.dispatch = null;
+        state.interactiveBatches = serveOldest || first.priority > 0 ? 0 : state.interactiveBatches + 1;
+        const active = { tasks, generation: state.generation };
+        state.active = active;
         if (!worker) {
             const task = tasks[0];
             let success = false;
@@ -13760,7 +13827,7 @@
                 success = cache.has(task.job.key);
             } catch (_) {}
             mooncakeSettleProbabilityTask(task, success);
-            if (mooncakeProbabilityTasks.active === active) mooncakeProbabilityTasks.active = null;
+            if (state.active === active) state.active = null;
             mooncakeScheduleProbabilityTasks();
             return;
         }
@@ -13768,19 +13835,20 @@
         const timeout = setTimeout(() => {
             if (enhancelateWorkerPending.has(requestId)) disableEnhancelateWorker();
         }, 5000);
-        enhancelateWorkerPending.set(requestId, success => {
+        enhancelateWorkerPending.set(requestId, () => {
             clearTimeout(timeout);
-            if (mooncakeProbabilityTasks.active === active) mooncakeProbabilityTasks.active = null;
+            if (state.active === active) state.active = null;
             for (const task of tasks) {
-                if (active.generation !== mooncakeProbabilityTasks.generation) {
+                if (active.generation !== state.generation) {
                     mooncakeSettleProbabilityTask(task, false);
                     continue;
                 }
                 const cache = task.job.exact ? mooncakeExactEnhancelateCache : enhancelateCache;
-                if (success && cache.has(task.job.key)) mooncakeSettleProbabilityTask(task, true);
+                if (cache.has(task.job.key)) mooncakeSettleProbabilityTask(task, true);
                 else {
                     task.forceMain = true;
-                    mooncakeProbabilityTasks.queue.set(task.job.key, task);
+                    state.queue.set(task.job.key, task);
+                    state.dispatch = null;
                 }
             }
             mooncakeScheduleProbabilityTasks();
@@ -18532,11 +18600,14 @@
             const readPersistentCache = () => persistentCache ??= mooncakeReadMarketHistoryCache();
             for (const hrid of hrids) {
                 for (const level of levels) {
-                    const cached = mooncakeGetCachedMarketHistory(hrid, level, readPersistentCache);
                     const timeline = includeTimeline
                         ? mooncakeGetCachedMarketHistoryTimeline(hrid, level)
                         : null;
-                    if (cached && (!includeTimeline || timeline)) {
+                    // A persisted summary cannot satisfy a missing in-memory chart.
+                    const cached = includeTimeline && !timeline
+                        ? null
+                        : mooncakeGetCachedMarketHistory(hrid, level, readPersistentCache);
+                    if (cached) {
                         if (!result[hrid]) result[hrid] = {};
                         result[hrid][String(level)] = includeTimeline
                             ? mooncakeAttachMarketHistoryTimeline(cached, timeline)
@@ -18595,7 +18666,11 @@
                             error.status = res.status;
                             throw error;
                         }
+                        signal.throwIfAborted?.();
                         json = await mooncakeReadJsonResponse(res);
+                        // Reading and decompressing the body may have outlived
+                        // the selected market item. Do not repopulate stale caches.
+                        signal.throwIfAborted?.();
                         break;
                     } catch (error) {
                         if (error?.name === 'AbortError' && !timedOut) throw error;
@@ -19711,13 +19786,16 @@
             if (!(numericPrice > 0)) return null;
             const key = String(numericPrice);
             if (resultByPrice?.has(key)) return resultByPrice.get(key);
-            const result = mooncakeCalcHourlyWageResultByPrice(itemHrid, level, numericPrice, sourceMarketData);
+            // The cells and median title only show the selected route's wage
+            // and colour, just like the interactive history timeline.
+            const result = mooncakeCalcMarketHistoryHourlyWageResultByPrice(itemHrid, level, numericPrice, sourceMarketData);
             resultByPrice?.set(key, result);
             return result;
         };
-        const minResult = getHourlyResult(minPrice);
-        const maxResult = getHourlyResult(maxPrice);
+        const minResult = options.medianOnly ? null : getHourlyResult(minPrice);
+        const maxResult = options.medianOnly ? null : getHourlyResult(maxPrice);
         const medianResult = getHourlyResult(medianPrice);
+        if (options.medianOnly) return { ...emptyRange, medianResult };
         if (!minResult && !maxResult && !medianResult) return emptyRange;
         const formatHourly = (result) => options.compact === true
             ? mooncakeFormatMobileHourlyWageCompact(result?.hourlyWage, result?.evaluation?.combinedColor)
@@ -19798,14 +19876,17 @@
         const dayCellPad = compact ? '1px 0' : '2px 2px 2px 0';
         const hourlyCellPad = compact ? '1px' : '2px 0 2px 2px';
         const compactCellStyle = compact ? 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;' : '';
-        const marketData = showHourly ? getMarketData() : null;
+        const needsWages = showHourly && Number(level) > 0 && (visibleColumns.hourly || visibleColumns.median);
+        const marketData = needsWages ? getMarketData() : null;
         const hourlyResultByPrice = new Map();
         return MOONCAKE_MARKET_HISTORY_WINDOWS.map(days => {
             const row = windows?.[days] || {};
-            const hourlyRange = showHourly
-                ? mooncakeBuildMarketHistoryHourlyRange(itemHrid, level, row.minPrice, row.maxPrice, row.medianPrice, marketData, hourlyResultByPrice, { compact })
+            const hourlyRange = needsWages
+                ? mooncakeBuildMarketHistoryHourlyRange(itemHrid, level, row.minPrice, row.maxPrice, row.medianPrice, marketData, hourlyResultByPrice, { compact, medianOnly: !visibleColumns.hourly })
                 : null;
-            const medianTitle = mooncakeBuildMarketHistoryMedianTitle(row.medianPrice, hourlyRange?.medianResult, showHourly);
+            const medianTitle = visibleColumns.median || (showHourly && visibleColumns.hourly)
+                ? mooncakeBuildMarketHistoryMedianTitle(row.medianPrice, hourlyRange?.medianResult, showHourly)
+                : '';
             return `
                 <tr>
                     <td style="padding:${dayCellPad};color:${dayColors[days] || '#95E1D3'};font-weight:800;${compactCellStyle}">${days}d</td>
@@ -19814,7 +19895,7 @@
                     ${visibleColumns.volume ? `<td style="padding:${cellPad};text-align:center;color:#87CEEB;font-weight:700;font-variant-numeric:tabular-nums;${compactCellStyle}">${mooncakeFormatHistoryPrice(row.volume)}</td>` : ''}
                     ${visibleColumns.buySell ? `<td style="padding:${cellPad};text-align:center;color:#90EE90;font-weight:700;font-variant-numeric:tabular-nums;${compactCellStyle}">${mooncakeFormatHistoryPrice(row.buyVolume)}/${mooncakeFormatHistoryPrice(row.sellVolume)}</td>` : ''}
                     ${visibleColumns.range ? `<td class="mooncake-market-history-price-cell" data-mooncake-history-detail-trigger="range" data-mooncake-history-price-window="${days}" style="padding:${cellPad};text-align:center;color:#FFFF00;font-weight:700;font-variant-numeric:tabular-nums;${compactCellStyle}">${mooncakeBuildMarketHistoryOrderValue(`${mooncakeFormatMarketHistoryPrice(row.maxPrice)}/${mooncakeFormatMarketHistoryPrice(row.minPrice)}`, `${mooncakeFormatMarketHistoryPrice(row.minPrice)}/${mooncakeFormatMarketHistoryPrice(row.maxPrice)}`, sellFirst)}</td>` : ''}
-                    ${showHourly && visibleColumns.hourly ? `<td class="mooncake-market-history-hourly-cell" data-mooncake-history-detail-trigger="hourly" data-mooncake-history-price-window="${days}" title="${medianTitle}" style="padding:${hourlyCellPad};text-align:center;font-variant-numeric:tabular-nums;${compactCellStyle}">${mooncakeBuildMarketHistoryOrderValue(hourlyRange.sellFirst, hourlyRange.buyFirst, sellFirst)}</td>` : ''}
+                    ${showHourly && visibleColumns.hourly ? `<td class="mooncake-market-history-hourly-cell" data-mooncake-history-detail-trigger="hourly" data-mooncake-history-price-window="${days}" title="${medianTitle}" style="padding:${hourlyCellPad};text-align:center;font-variant-numeric:tabular-nums;${compactCellStyle}">${mooncakeBuildMarketHistoryOrderValue(hourlyRange?.sellFirst || '-', hourlyRange?.buyFirst || '-', sellFirst)}</td>` : ''}
                     ${!showHourly && days === MOONCAKE_MARKET_HISTORY_WINDOWS[0] ? `<td rowspan="${MOONCAKE_MARKET_HISTORY_WINDOWS.length}" class="mooncake-market-history-volume-rate" data-mooncake-history-detail-trigger="volume-rate" style="padding:2px 4px;text-align:center;vertical-align:middle;color:#87CEEB;font-weight:800;font-size:${compact ? '12px' : '14px'};font-variant-numeric:tabular-nums;cursor:help;">${mooncakeEscapeHtml(mooncakeFormatMarketHistoryVolumeRate(windows?.hourlyVolume5d))}</td>` : ''}
                 </tr>
             `;
@@ -20120,39 +20201,45 @@
         const maxTop = Math.max(margin, window.innerHeight - Number(rect.height || 0) - margin);
         const finalLeft = Math.min(maxLeft, Math.max(margin, Number.isFinite(requestedLeft) ? requestedLeft : maxLeft));
         const finalTop = Math.min(maxTop, Math.max(margin, Number.isFinite(requestedTop) ? requestedTop : margin));
-        card.dataset.mooncakeHistoryFloatLeft = String(finalLeft);
-        card.dataset.mooncakeHistoryFloatTop = String(finalTop);
-        card.style.left = `${finalLeft}px`;
-        card.style.top = `${finalTop}px`;
+        if (card.dataset.mooncakeHistoryFloatLeft !== String(finalLeft) || !card.style.left) {
+            card.dataset.mooncakeHistoryFloatLeft = String(finalLeft);
+            card.style.left = `${finalLeft}px`;
+        }
+        if (card.dataset.mooncakeHistoryFloatTop !== String(finalTop) || !card.style.top) {
+            card.dataset.mooncakeHistoryFloatTop = String(finalTop);
+            card.style.top = `${finalTop}px`;
+        }
     }
 
-    function mooncakePositionFloatingMarketHistoryCard(card, sourceRect = null, currentItem = null) {
+    function mooncakePositionFloatingMarketHistoryCard(card, sourceRect = null, currentItem = null, moveOnly = false) {
         if (!card) return;
         const margin = 8;
         const viewportWidth = Math.max(1, (document.documentElement.clientWidth || window.innerWidth) - margin * 2);
         const collapsed = card.dataset.mooncakeHistoryCollapsed === '1';
-        mooncakeBringMarketHistoryFloatingCardToFront(card);
-        Object.assign(card.style, {
-            position: 'fixed',
-            left: '0px',
-            top: '0px',
-            width: collapsed ? `${Math.min(34, viewportWidth)}px` : 'max-content',
-            height: collapsed ? '28px' : '',
-            minHeight: collapsed ? '28px' : '',
-            maxWidth: `${viewportWidth}px`,
-            maxHeight: collapsed ? '28px' : `calc(100vh - ${margin * 2}px)`,
-            overflowX: 'hidden',
-            overflowY: collapsed ? 'hidden' : 'auto',
-            zIndex: MOONCAKE_MARKET_HISTORY_FLOAT_Z_INDEX,
-            padding: collapsed ? '0' : '6px 8px 8px',
-            border: '1px solid rgba(144,166,235,.40)',
-            borderRadius: '7px',
-            background: 'rgba(17,21,32,.97)',
-            boxShadow: '0 10px 28px rgba(0,0,0,.5)',
-            cursor: 'grab',
-            touchAction: 'none',
-            userSelect: 'none'
-        });
+        // Observer checks still track the item's position. Never move to (0,0)
+        // before measuring, or an unchanged card forces another layout.
+        if (!moveOnly || card.style.maxWidth !== `${viewportWidth}px`) {
+            mooncakeBringMarketHistoryFloatingCardToFront(card);
+            Object.assign(card.style, {
+                position: 'fixed',
+                width: collapsed ? `${Math.min(34, viewportWidth)}px` : 'max-content',
+                height: collapsed ? '28px' : '',
+                minHeight: collapsed ? '28px' : '',
+                maxWidth: `${viewportWidth}px`,
+                maxHeight: collapsed ? '28px' : `calc(100vh - ${margin * 2}px)`,
+                overflowX: 'hidden',
+                overflowY: collapsed ? 'hidden' : 'auto',
+                zIndex: MOONCAKE_MARKET_HISTORY_FLOAT_Z_INDEX,
+                padding: collapsed ? '0' : '6px 8px 8px',
+                border: '1px solid rgba(144,166,235,.40)',
+                borderRadius: '7px',
+                background: 'rgba(17,21,32,.97)',
+                boxShadow: '0 10px 28px rgba(0,0,0,.5)',
+                cursor: 'grab',
+                touchAction: 'none',
+                userSelect: 'none'
+            });
+        }
         const sourceLeft = Number(sourceRect?.left);
         const sourceTop = Number(sourceRect?.top);
         const isDragging = mooncakeMarketHistoryFloatDrag?.card === card;
@@ -20248,6 +20335,17 @@
         );
     }
 
+    function mooncakeDetachMarketHistoryCard(card) {
+        mooncakeMarketHistoryFloatDrag = null;
+        card.removeAttribute('id');
+        card.dataset.mooncakeHistoryFloating = '1';
+        card.dataset.mooncakeHistoryFollowing = '1';
+        document.body.appendChild(card);
+        mooncakeRestoreMarketHistoryStacking();
+        card.removeAttribute('style');
+        return card;
+    }
+
     function mooncakeFloatMarketHistoryCard(card, options = {}) {
         if (!card || card.matches?.(MOONCAKE_MARKET_HISTORY_FLOAT_SELECTOR) || !card.dataset.itemHrid) return;
         const currentItem = options.currentItem || card.parentElement;
@@ -20265,13 +20363,7 @@
         }
         const savedPosition = options.ignoreSavedPosition ? null : mooncakeReadMarketHistoryFloatPosition();
         const sourceRect = options.sourceRect || (savedPosition ? null : card.getBoundingClientRect());
-        mooncakeMarketHistoryFloatDrag = null;
-        card.removeAttribute('id');
-        card.dataset.mooncakeHistoryFloating = '1';
-        card.dataset.mooncakeHistoryFollowing = '1';
-        document.body.appendChild(card);
-        mooncakeRestoreMarketHistoryStacking();
-        card.removeAttribute('style');
+        mooncakeDetachMarketHistoryCard(card);
         mooncakeRenderFloatingMarketHistoryCard(card, target, card._mooncakeMarketHistoryWindows, '');
         mooncakePositionFloatingMarketHistoryCard(card, sourceRect, currentItem);
         if (options.keepSourcePosition && sourceRect) {
@@ -20601,7 +20693,7 @@
             mooncakeMarketHistoryLastRenderKey = '';
             return;
         }
-        const target = mooncakeGetCurrentMarketHistoryTarget();
+        let target = mooncakeGetCurrentMarketHistoryTarget();
         if (!target) {
             mooncakeMarketHistorySeq++;
             mooncakeMarketHistoryCardAbortController?.abort();
@@ -20611,18 +20703,14 @@
             mooncakeMarketHistoryLastRenderKey = '';
             return;
         }
-        if (!mooncakeIsPhoneMarketUi() && mooncakeYieldMarketHistoryCardToSunny(target.currentItem)) return;
-        const renderKey = `${target.itemHrid}|${target.level}`;
         const isPhone = mooncakeIsPhoneMarketUi();
+        if (!isPhone && mooncakeYieldMarketHistoryCardToSunny(target.currentItem)) return;
+        const renderKey = mooncakeMarketHistoryCacheKey(target.itemHrid, target.level);
         const regularCard = document.getElementById(isPhone ? MOONCAKE_MARKET_HISTORY_MOBILE_ID : MOONCAKE_MARKET_HISTORY_CARD_ID);
         const regularCardIsCurrent = regularCard?.isConnected &&
             regularCard.dataset.itemHrid === target.itemHrid &&
             Number(regularCard.dataset.level) === Number(target.level) &&
             (isPhone ? regularCard.parentElement === document.body : target.currentItem.contains(regularCard));
-        if (!options.force && mooncakeMarketHistoryCardAbortController && mooncakeMarketHistoryActiveRequestKey === renderKey) {
-            if (!regularCardIsCurrent) mooncakeRenderMarketHistoryCard(target, null, '加载中...');
-            return;
-        }
         let followingCard = mooncakeGetMarketHistoryFollowingCard();
         // A desktop floating card uses its own wide-table renderer. Do not
         // retain it after crossing into the handset layout, or it can cover
@@ -20635,64 +20723,96 @@
         const followingCurrentTarget = followingCard
             && followingCard.dataset.itemHrid === target.itemHrid
             && Number(followingCard.dataset.level) === Number(target.level);
-        if (followingCurrentTarget && !options.force) {
-            mooncakePositionFloatingMarketHistoryCard(followingCard, null, target.currentItem);
-            if (mooncakeMarketHistoryCardAbortController) {
-                mooncakeMarketHistorySeq++;
-                mooncakeMarketHistoryCardAbortController?.abort();
-                mooncakeMarketHistoryCardAbortController = null;
-                mooncakeMarketHistoryActiveRequestKey = '';
-            } else {
-                mooncakeMarketHistoryActiveRequestKey = '';
-            }
-            mooncakeRemoveMarketHistoryCards();
-            mooncakeMarketHistoryLastRenderKey = '';
-            mooncakeMarketHistoryLastRenderAt = 0;
+        const currentCard = followingCurrentTarget ? followingCard : (regularCardIsCurrent ? regularCard : null);
+        const now = Date.now();
+        const sameTarget = currentCard && renderKey === mooncakeMarketHistoryLastRenderKey;
+        if (followingCurrentTarget && !options.force && mooncakeMarketHistoryFloatDrag?.card !== followingCard) {
+            mooncakePositionFloatingMarketHistoryCard(followingCard, null, target.currentItem, true);
+        }
+        if (!options.force && mooncakeMarketHistoryCardAbortController && mooncakeMarketHistoryActiveRequestKey === renderKey) {
+            if (!currentCard) mooncakeRenderMarketHistoryCard(target, null, '加载中...');
             return;
         }
+        const pricingKey = () => {
+            // Item metadata can arrive after the first render. Even at +0 it
+            // switches the last column between volume and equipment wages.
+            const equipment = mooncakeIsMarketHistoryEquipmentTarget(target.itemHrid);
+            if (!equipment) return 'material';
+            if (!(Number(target.level) > 0)) return 'equipment';
+            return [mooncakeGetItemPricingRevision(target.itemHrid), mooncakeHourlyWageColorProfileRevision,
+                getEnhancementRouteObjective(), mooncakeGetEnhancementStandardHourlyWage()].join('|');
+        };
+        // Always check freshness and live pricing before skipping a render.
+        // The retry interval only applies if the last request had no usable data.
+        const timeline = !options.force && mooncakeGetCachedMarketHistoryTimeline(target.itemHrid, target.level);
+        const summary = timeline && mooncakeGetCachedMarketHistory(target.itemHrid, target.level);
+        if (!options.force && sameTarget) {
+            const previous = currentCard._mooncakeHistoryRender;
+            if (summary && currentCard._mooncakeMarketHistoryWindows && previous?.summary === summary &&
+                previous.timeline === timeline && previous.pricingKey === pricingKey()) return;
+            if (!summary && (!previous?.summary || !currentCard._mooncakeMarketHistoryWindows) &&
+                now >= mooncakeMarketHistoryLastRenderAt && now - mooncakeMarketHistoryLastRenderAt < 4500) return;
+        }
+        mooncakeMarketHistoryLastRenderKey = renderKey;
+        mooncakeMarketHistoryLastRenderAt = now;
+        const seq = ++mooncakeMarketHistorySeq;
+        mooncakeMarketHistoryCardAbortController?.abort();
+        mooncakeMarketHistoryCardAbortController = null;
+        mooncakeMarketHistoryActiveRequestKey = '';
         const isStillCurrentTarget = () => {
             const currentTarget = mooncakeGetCurrentMarketHistoryTarget();
-            return !!currentTarget && currentTarget.itemHrid === target.itemHrid && Number(currentTarget.level) === Number(target.level);
+            if (!currentTarget || currentTarget.itemHrid !== target.itemHrid || Number(currentTarget.level) !== Number(target.level)) return false;
+            // React can replace the item node during a pending request.
+            target = currentTarget;
+            return true;
         };
         const renderResolvedTargetCard = (windows, stateText = '') => {
             let floatingCard = mooncakeGetMarketHistoryFollowingCard();
             // The default remains anchored beside the market item. Existing users
             // who already saved a manual position retain that choice.
             if (!floatingCard && !mooncakeIsPhoneMarketUi() && mooncakeReadMarketHistoryFloatPosition()) {
-                const regularCard = document.getElementById(MOONCAKE_MARKET_HISTORY_CARD_ID);
-                if (regularCard?.dataset.itemHrid === target.itemHrid && Number(regularCard.dataset.level) === Number(target.level)) {
-                    mooncakeFloatMarketHistoryCard(regularCard);
-                    floatingCard = mooncakeGetMarketHistoryFollowingCard();
-                }
+                const anchored = document.getElementById(MOONCAKE_MARKET_HISTORY_CARD_ID);
+                floatingCard = mooncakeDetachMarketHistoryCard(anchored || document.createElement('div'));
             }
             if (floatingCard && mooncakeRenderFloatingMarketHistoryCard(floatingCard, target, windows, stateText)) {
-                mooncakeRemoveMarketHistoryCards();
+                if (document.getElementById(MOONCAKE_MARKET_HISTORY_CARD_ID) || document.getElementById(MOONCAKE_MARKET_HISTORY_MOBILE_ID)) {
+                    mooncakeRemoveMarketHistoryCards();
+                }
                 return floatingCard;
             }
             return mooncakeRenderMarketHistoryCard(target, windows, stateText);
         };
-        const now = Date.now();
-        if (!options.force && regularCardIsCurrent && renderKey === mooncakeMarketHistoryLastRenderKey && now - mooncakeMarketHistoryLastRenderAt < 4500) {
+        const renderHistory = windows => {
+            const hasData = MOONCAKE_MARKET_HISTORY_WINDOWS.some(days => windows[days]?.volume > 0);
+            const card = renderResolvedTargetCard(windows, hasData ? '' : '无交易记录');
+            if (card) {
+                card._mooncakeHistoryRender = {
+                    summary: MOONCAKE_MARKET_HISTORY_MEMORY_CACHE.get(renderKey)?.windows,
+                    timeline: MOONCAKE_MARKET_HISTORY_DETAIL_MEMORY_CACHE.get(renderKey)?.timeline,
+                    pricingKey: pricingKey()
+                };
+            }
+        };
+        // Only a fresh summary AND its chart can serve the card. Keep the
+        // existing hover bindings and scroll position when neither changed.
+        if (summary) {
+            renderHistory(mooncakeAttachMarketHistoryTimeline(summary, timeline));
             return;
         }
-        mooncakeMarketHistoryLastRenderKey = renderKey;
-        mooncakeMarketHistoryLastRenderAt = now;
-        const seq = ++mooncakeMarketHistorySeq;
-        mooncakeMarketHistoryCardAbortController?.abort();
         const cardAbortController = new AbortController();
         mooncakeMarketHistoryCardAbortController = cardAbortController;
         mooncakeMarketHistoryActiveRequestKey = renderKey;
-        mooncakeRenderMarketHistoryCard(target, null, '加载中...');
         try {
+            if (options.force || !sameTarget || !currentCard._mooncakeMarketHistoryWindows) {
+                renderResolvedTargetCard(null, '加载中...');
+            }
             const data = await fetchMarketHistories([target.itemHrid], [target.level], 7, {
                 ...options,
                 includeTimeline: true,
                 signal: cardAbortController.signal
             });
             if (seq !== mooncakeMarketHistorySeq || !isStillCurrentTarget()) return;
-            const windows = data?.[target.itemHrid]?.[String(target.level)] || {};
-            const hasData = MOONCAKE_MARKET_HISTORY_WINDOWS.some(days => windows[days]?.volume > 0);
-            renderResolvedTargetCard(windows, hasData ? '' : '无交易记录');
+            renderHistory(data?.[target.itemHrid]?.[String(target.level)] || {});
         } catch (err) {
             if (seq !== mooncakeMarketHistorySeq || !isStillCurrentTarget()) return;
             if (err?.name === 'AbortError') return;
@@ -24679,14 +24799,11 @@
         for (const record of candidates) {
             let key = mooncakeWarehouseIdentityKey(record.itemHrid, record.enhancementLevel);
             let item = byKey.get(key);
-            if (record.group === 'equipment' && record.allowLevelReconcile && record.itemHash) {
-                const resultItem = resultByKey.get(key);
-                if (resultItem) {
-                    // Raw result packets may omit the derived native hash. The
-                    // updated action supplies the exact hash for this level;
-                    // never keep the previous stack's hash in click handlers.
-                    item = { ...resultItem, hash: record.itemHash };
-                }
+            const resultItem = record.group === 'equipment' && record.allowLevelReconcile && record.itemHash
+                ? resultByKey.get(key) : null;
+            if (resultItem) {
+                // Raw result packets can omit the native hash needed by click handlers.
+                item = { ...resultItem, hash: record.itemHash };
             }
             if (!item && record.allowLevelReconcile) {
                 const matches = [...byKey.values()].filter(candidate => candidate.itemHrid === record.itemHrid);
@@ -24695,15 +24812,21 @@
                     key = mooncakeWarehouseIdentityKey(item.itemHrid, item.enhancementLevel);
                 }
             }
-            // Keep a slot for every action even when two equipment levels
-            // temporarily coincide. Protection and materials still share stacks.
-            const equipment = record.group === 'equipment';
-            const previewKey = equipment
+            // Show each resolved inventory stack once. The first action owns
+            // the card so its native component survives a level change.
+            const existing = records.get(key);
+            if (existing) {
+                if (record.allowLevelReconcile) existing.allowLevelReconcile = true;
+                if (resultItem) {
+                    existing.item = item;
+                    existing.available = true;
+                }
+                continue;
+            }
+            const previewKey = record.group === 'equipment'
                 ? `equipment:${record.actionKey || (record.actionIndexes?.[0] ?? record.itemHrid)}`
                 : `${record.group}:${key}`;
-            const slot = equipment ? previewKey : key;
-            if (records.has(slot)) continue;
-            records.set(slot, {
+            records.set(key, {
                 ...record,
                 key,
                 previewKey,
@@ -26553,6 +26676,10 @@
     const MOONCAKE_ORDER_TARGET_PRICE_MAX = 1e12;
     const MOONCAKE_ORDER_MODAL_SELECTOR = '[class*="Modal_modalContainer"]';
     const MOONCAKE_ORDER_MODAL_CONTENT_SELECTOR = '[class*="MarketplacePanel_modalContent"]';
+    const MOONCAKE_ORDER_OWNED_SELECTOR = [
+        `[${MOONCAKE_ORDER_ECONOMICS_ATTR}="1"]`, `[${MOONCAKE_ORDER_TARGET_HOURLY_ATTR}="1"]`,
+        `[${MOONCAKE_DUNGEON_TOKEN_LISTING_BADGE_ATTR}="1"]`, '[data-mooncake-price-group]'
+    ].join(', ');
     const MOONCAKE_ORDER_MODAL_DEBOUNCE_MS = 140;
     const mooncakeOrderModalTimers = new WeakMap();
     const mooncakeOrderModalObservers = new WeakMap();
@@ -26962,13 +27089,12 @@
 
     function mooncakeGetOrderModalTransactionKind(modal) {
         const headerText = mooncakeGetOrderModalHeaderText(modal);
-        const contentText = String(modal?.textContent || '').replace(/\s+/g, ' ').trim();
-        const text = `${headerText} ${contentText}`;
         if (/立即购买|buy\s*now/i.test(headerText)) return 'instant-buy';
         if (/立即出售|sell\s*now/i.test(headerText)) return 'instant-sell';
         if (/购买挂牌|收购挂牌|buy\s*(?:listing|order)|create\s*buy|bid\s*listing/i.test(headerText)) return 'buy-listing';
         if (/出售挂牌|卖出挂牌|sell\s*(?:listing|order)|create\s*sell|ask\s*listing/i.test(headerText)) return 'sell-listing';
         if (/立即|buy\s*now|sell\s*now/i.test(headerText)) return null;
+        const text = `${headerText} ${String(modal?.textContent || '').replace(/\s+/g, ' ').trim()}`;
         if (/支付|\bpay\b/i.test(text)) return 'buy-listing';
         if (/获得|\breceive\b/i.test(text)) return 'sell-listing';
         return null;
@@ -27810,7 +27936,8 @@
         }
 
         const row = modal.querySelector(`[${MOONCAKE_ORDER_ECONOMICS_ATTR}="1"]`);
-        if (!row) {
+        const targetHourlyRow = modal.querySelector(`[${MOONCAKE_ORDER_TARGET_HOURLY_ATTR}="1"]`);
+        if (!row || !targetHourlyRow) {
             mooncakeEnsureOrderModalEconomics(modal);
             return;
         }
@@ -27819,7 +27946,6 @@
             mooncakeEnsureOrderModalEconomics(modal);
             return;
         }
-        const targetHourlyRow = modal.querySelector(`[${MOONCAKE_ORDER_TARGET_HOURLY_ATTR}="1"]`);
         const fillButton = targetHourlyRow?.querySelector(`[${MOONCAKE_ORDER_TARGET_HOURLY_FILL_ATTR}="1"]`);
         if (fillButton instanceof HTMLButtonElement) {
             const canFill = !!(orderType && itemHrid && mooncakeFindOrderModalPriceControls(modal) &&
@@ -27925,7 +28051,7 @@
                 profit.textContent = mooncakeFormatSignedMoney(result.profit);
                 profit.style.color = color;
             }
-            const tooltip = mooncakeBuildOrderModalEconomicsTooltip(
+            const tooltip = () => mooncakeBuildOrderModalEconomicsTooltip(
                 itemHrid,
                 enhancementLevel,
                 transactionKind,
@@ -27961,18 +28087,28 @@
             mooncakeCleanupOrderModalEconomics(modal);
             return;
         }
-        const previousTimer = mooncakeOrderModalTimers.get(modal);
-        if (previousTimer) clearTimeout(previousTimer);
-        const timer = setTimeout(() => {
-            mooncakeOrderModalTimers.delete(modal);
-            requestAnimationFrame(() => mooncakeUpdateOrderModalEconomics(modal));
+        const previous = mooncakeOrderModalTimers.get(modal);
+        if (previous) {
+            clearTimeout(previous.timer);
+            cancelAnimationFrame(previous.frame);
+        }
+        const pending = { timer: 0, frame: 0 };
+        pending.timer = setTimeout(() => {
+            pending.timer = 0;
+            pending.frame = requestAnimationFrame(() => {
+                mooncakeOrderModalTimers.delete(modal);
+                mooncakeUpdateOrderModalEconomics(modal);
+            });
         }, immediate ? 0 : MOONCAKE_ORDER_MODAL_DEBOUNCE_MS);
-        mooncakeOrderModalTimers.set(modal, timer);
+        mooncakeOrderModalTimers.set(modal, pending);
     }
 
     function mooncakeCleanupOrderModalEconomics(modal) {
-        const timer = mooncakeOrderModalTimers.get(modal);
-        if (timer) clearTimeout(timer);
+        const pending = mooncakeOrderModalTimers.get(modal);
+        if (pending) {
+            clearTimeout(pending.timer);
+            cancelAnimationFrame(pending.frame);
+        }
         mooncakeOrderModalTimers.delete(modal);
         const observer = mooncakeOrderModalObservers.get(modal);
         observer?.disconnect();
@@ -28151,9 +28287,12 @@
                 }
                 const externalChange = mutations.some(mutation => {
                     const target = mutation.target?.nodeType === Node.TEXT_NODE ? mutation.target.parentElement : mutation.target;
-                    return !(target instanceof Element) || !target.closest?.(
-                        `[${MOONCAKE_ORDER_ECONOMICS_ATTR}="1"], [${MOONCAKE_ORDER_TARGET_HOURLY_ATTR}="1"], [${MOONCAKE_DUNGEON_TOKEN_LISTING_BADGE_ATTR}="1"]`
-                    );
+                    if (target?.closest?.(MOONCAKE_ORDER_OWNED_SELECTOR)) return false;
+                    // Inserting our controls into a native parent must not
+                    // postpone the first calculation by the typing debounce.
+                    // Removals still count so React can rebuild the controls.
+                    return mutation.type !== 'childList' || mutation.removedNodes.length > 0 ||
+                        [...mutation.addedNodes].some(node => !node.matches?.(MOONCAKE_ORDER_OWNED_SELECTOR));
                 });
                 if (externalChange) mooncakeScheduleOrderModalEconomics(modal);
             });
@@ -28221,7 +28360,8 @@
         window.addEventListener('resize', () => mooncakeScheduleOrderModalScan(0), { passive: true });
         const cleanupSelector = `${MOONCAKE_ORDER_MODAL_SELECTOR}, ${MOONCAKE_ORDER_MODAL_CONTENT_SELECTOR}, [${MOONCAKE_ORDER_MODAL_ATTR}]`;
         subscribeDocumentMutations('market-order-economics', mutations => {
-            let shouldScan = false;
+            const candidates = new Set();
+            const roots = `${MOONCAKE_ORDER_MODAL_SELECTOR}, ${MOONCAKE_ORDER_MODAL_CONTENT_SELECTOR}`;
             for (const mutation of mutations) {
                 for (const node of mutation.removedNodes) {
                     if (!(node instanceof Element)) continue;
@@ -28230,26 +28370,27 @@
                     if (node.matches(cleanupSelector)) mooncakeCleanupOrderModalEconomics(node);
                     node.querySelectorAll(cleanupSelector).forEach(mooncakeCleanupOrderModalEconomics);
                 }
-                // Keep cleaning later removals when React replaces a dialog in
-                // the same batch that first added another one.
-                if (shouldScan) continue;
-                const target = mutation.target?.nodeType === Node.TEXT_NODE ? mutation.target.parentElement : mutation.target;
-                if (target instanceof Element && target.closest?.(`${MOONCAKE_ORDER_MODAL_SELECTOR}, ${MOONCAKE_ORDER_MODAL_CONTENT_SELECTOR}`)) {
-                    if (!target.closest?.(
-                        `[${MOONCAKE_ORDER_ECONOMICS_ATTR}="1"], [${MOONCAKE_ORDER_TARGET_HOURLY_ATTR}="1"], [${MOONCAKE_DUNGEON_TOKEN_LISTING_BADGE_ATTR}="1"]`
-                    )) shouldScan = true;
-                }
-                if (shouldScan) continue;
+                const target = mutation.target;
+                // A bound form has its own observer for native edits. The
+                // enclosing compact marketplace may itself be a generic modal.
+                const owner = target.closest?.(roots);
+                if (owner && !mooncakeOrderModalObservers.has(owner)) candidates.add(owner);
                 for (const node of mutation.addedNodes) {
-                    if (!(node instanceof Element)) continue;
-                    if (node.matches?.(MOONCAKE_ORDER_MODAL_SELECTOR) || node.matches?.(MOONCAKE_ORDER_MODAL_CONTENT_SELECTOR) ||
-                        node.querySelector?.(MOONCAKE_ORDER_MODAL_SELECTOR) || node.querySelector?.(MOONCAKE_ORDER_MODAL_CONTENT_SELECTOR)) {
-                        shouldScan = true;
-                        break;
-                    }
+                    if (!(node instanceof Element) || node.matches(MOONCAKE_ORDER_OWNED_SELECTOR)) continue;
+                    if (node.matches(roots)) candidates.add(node);
+                    if (node.firstElementChild) node.querySelectorAll(roots).forEach(content => candidates.add(content));
                 }
             }
-            if (shouldScan) mooncakeScheduleOrderModalScan(60);
+            // Mount controls together before paint, leaving route calculation
+            // to the following frame. A generic wrapper is only a fallback.
+            if (candidates.size) requestAnimationFrame(() => {
+                for (const modal of candidates) {
+                    if (!modal.isConnected) continue;
+                    if (!modal.matches(MOONCAKE_ORDER_MODAL_CONTENT_SELECTOR) &&
+                        modal.querySelector('[class*="MarketplacePanel_marketplacePanel"], ' + roots)) continue;
+                    mooncakeEnsureOrderModalEconomics(modal);
+                }
+            });
         });
         mooncakeScheduleOrderModalScan(0);
     }
@@ -28991,27 +29132,26 @@
     function mooncakeIsUsableRecentMarketNavigationHost(element) {
         if (!element?.isConnected || !mooncakeIsVisibleElement(element)) return false;
         const rect = element.getBoundingClientRect();
-        if (rect.width < 1 || rect.height < 1) return false;
-        for (let node = element; node && node !== document.documentElement; node = node.parentElement) {
-            const style = window.getComputedStyle(node);
-            if (style.display === 'none' || style.visibility === 'hidden') return false;
-        }
-        return true;
+        return rect.width >= 1 && rect.height >= 1;
     }
 
     function mooncakeFindRecentMarketNavigationMobileActionHost(isSameMarket, currentPanel = null) {
         const panelSelector = '[class*="MarketplacePanel_marketplacePanel"]';
         const isVisibleButton = button => mooncakeIsVisibleElement(button) && button.getClientRects().length > 0;
-        const buttons = Array.from(document.querySelectorAll('button, [role="button"]'))
-            .filter(button => isVisibleButton(button) && isSameMarket(button));
-        const isViewAllItemsButton = button => /查看所有物品|view\s+(?:all\s+)?items|all\s+items/i.test(
-            mooncakeGetMarketplaceNavigationButtonText(button)
-        );
-        const isRefreshButton = button => /刷新|refresh/i.test(
-            mooncakeGetMarketplaceNavigationButtonText(button)
-        );
+        // Check labels before walking ancestors or forcing layout. Inventory
+        // and order-book buttons can greatly outnumber the two controls here.
+        const viewAllItemsButtons = [];
+        const refreshButtons = [];
+        for (const button of document.querySelectorAll('button, [role="button"]')) {
+            const label = mooncakeGetMarketplaceNavigationButtonText(button);
+            const viewAll = /查看所有物品|view\s+(?:all\s+)?items|all\s+items/i.test(label);
+            const refresh = /刷新|refresh/i.test(label);
+            if (!(viewAll || refresh) || !isSameMarket(button) || !isVisibleButton(button)) continue;
+            if (viewAll) viewAllItemsButtons.push(button);
+            if (refresh) refreshButtons.push(button);
+        }
         const getPanel = element => element?.closest?.(panelSelector) || currentPanel || null;
-        const viewAllItemsButtons = buttons.filter(isViewAllItemsButton).sort((left, right) => {
+        viewAllItemsButtons.sort((left, right) => {
             if (currentPanel) {
                 return Number(getPanel(right) === currentPanel) - Number(getPanel(left) === currentPanel);
             }
@@ -29023,8 +29163,7 @@
             let host = viewAllItemsButton.parentElement;
             for (let depth = 0; host && host !== panel && depth < 8; depth++, host = host.parentElement) {
                 if (!mooncakeIsVisibleElement(host) || host.getClientRects().length === 0) continue;
-                const actionButtons = buttons.filter(button => host.contains(button) && (!panel || getPanel(button) === panel));
-                if (actionButtons.some(isRefreshButton)) return host;
+                if (refreshButtons.some(button => host.contains(button) && (!panel || getPanel(button) === panel))) return host;
             }
         }
         return null;
@@ -29247,13 +29386,13 @@
                 usesMobileActionHostLayout && candidate === host
             );
         });
-        if (usesFilterHostLayout) host.classList.add(MOONCAKE_RECENT_MARKET_NAV_HOST_CLASS);
-        if (usesMobileActionHostLayout) host.classList.add(MOONCAKE_RECENT_MARKET_NAV_MOBILE_ACTION_HOST_CLASS);
+        if (usesFilterHostLayout) host.classList.toggle(MOONCAKE_RECENT_MARKET_NAV_HOST_CLASS, true);
+        if (usesMobileActionHostLayout) host.classList.toggle(MOONCAKE_RECENT_MARKET_NAV_MOBILE_ACTION_HOST_CLASS, true);
         bar.classList.toggle(
             MOONCAKE_RECENT_MARKET_NAV_CONTEXT_CLASS,
             hostInfo.kind === 'market-nav' || usesMobileActionHostLayout
         );
-        bar.dataset.hostKind = hostInfo.kind;
+        if (bar.dataset.hostKind !== hostInfo.kind) bar.dataset.hostKind = hostInfo.kind;
         if (usesFilterHostLayout) {
             if (bar.parentElement !== host) host.appendChild(bar);
         } else if (bar.parentElement !== host) {
@@ -30354,33 +30493,21 @@
     }
 
     function ensureMooncakeMarketJumpHelpers() {
+        // Discovery has already checked visibility, panel bounds and item ID.
+        // Read the level from that same preview, including in a compact market.
         const currentItem = mooncakeFindCurrentMarketItemNode();
-        if (!mooncakeShouldShowMarketJumpHelpers(currentItem)) {
-            mooncakeRemoveMarketPersonalTradeHistoryDisplay();
-            mooncakeRemoveMarketItemJumpNavigation();
-            mooncakeRemoveMarketHistoryCards({ includeFloating: true });
-            document.getElementById(MOONCAKE_ORDER_BOOK_ARCHIVE_FLOAT_ID)?.remove();
-            if (mooncakeIsMarketJumpHelpersEnabled() && mooncakeFindRecentMarketNavigationHost()) {
-                mooncakeEnsureRecentMarketNavigation();
-            } else {
-                mooncakeRemoveRecentMarketNavigation();
-            }
-            return;
-        }
-        const itemHrid = mooncakeParseItemHridFromPanel(currentItem);
+        const itemHrid = currentItem && mooncakeParseItemHridFromPanel(currentItem);
         if (!itemHrid) {
             mooncakeRemoveMarketPersonalTradeHistoryDisplay();
             mooncakeRemoveMarketItemJumpNavigation();
             mooncakeRemoveMarketHistoryCards({ includeFloating: true });
             document.getElementById(MOONCAKE_ORDER_BOOK_ARCHIVE_FLOAT_ID)?.remove();
-            if (mooncakeIsMarketJumpHelpersEnabled() && mooncakeFindRecentMarketNavigationHost(currentItem)) {
-                mooncakeEnsureRecentMarketNavigation(currentItem);
-            } else {
+            if (!mooncakeIsMarketJumpHelpersEnabled() || !mooncakeEnsureRecentMarketNavigation(currentItem)) {
                 mooncakeRemoveRecentMarketNavigation();
             }
             return;
         }
-        const enhancementLevel = mooncakeGetCurrentMarketEnhanceLevel(0);
+        const enhancementLevel = mooncakeParseEnhanceLevelFromPanel(currentItem) || 0;
         mooncakeEnsureMarketPersonalTradeHistoryDisplay(currentItem, itemHrid, enhancementLevel);
         document.getElementById(MOONCAKE_ORDER_BOOK_ARCHIVE_FLOAT_ID)?.remove();
         if (!mooncakeIsMarketJumpHelpersEnabled()) {
@@ -41720,6 +41847,22 @@
         };
     }
 
+    // The trade form lives alongside the market tables. Its opening, edits,
+    // and native button cooldowns do not invalidate the underlying quotes.
+    function mooncakeIsMarketOrderUiMutation(mutation) {
+        const target = mutation.target instanceof Element ? mutation.target : mutation.target?.parentElement;
+        const form = '[class*="MarketplacePanel_modalContent"]';
+        if (target?.closest(form + ', [class*="MarketplacePanel_actionButtonContainer"], [class*="MarketplacePanel_newListingButtonsContainer"]')) return true;
+        if (mutation.type !== 'childList') return false;
+        const isOrder = node => node instanceof Element && (node.matches(form) ||
+            (node.matches('[class*="Modal_modalContainer"]') && !!node.querySelector(form) &&
+                !node.querySelector('[class*="MarketplacePanel_marketplacePanel"], [class*="MainPanel_marketplaceModalContent"]')));
+        for (const nodes of [mutation.addedNodes, mutation.removedNodes]) {
+            for (const node of nodes) if (!isOrder(node)) return false;
+        }
+        return true;
+    }
+
     function mooncakeMarketplaceOrderBookMutationNeedsRefresh(mutation) {
         const target = mutation.target instanceof Element ? mutation.target : mutation.target?.parentElement;
         if (target?.closest(MOONCAKE_MARKET_INJECTED_SELECTOR)) return false;
@@ -41753,7 +41896,8 @@
                 previous.ancestors.every((parent, index) => parent === ancestors[index])) continue;
             previous?.observer.disconnect();
             const observer = new MutationObserver(mutations => {
-                if (mutations.some(mooncakeMarketplaceOrderBookMutationNeedsRefresh)) {
+                if (mutations.some(mutation => !mooncakeIsMarketTileMutation(mutation) &&
+                    !mooncakeIsMarketOrderUiMutation(mutation) && mooncakeMarketplaceOrderBookMutationNeedsRefresh(mutation))) {
                     scheduleMarketplaceOrderBookHourlyWageRefresh({ force: true });
                 }
             });
@@ -41929,7 +42073,8 @@
         mooncakeSummaryObservedTable = table;
         if (!table) return;
         mooncakeSummaryPriceObserver = new MutationObserver(mutations => {
-            if (mutations.some(mooncakeMarketplaceSummaryMutationNeedsRefresh)) {
+            if (mutations.some(mutation => !mooncakeIsMarketOrderUiMutation(mutation) &&
+                mooncakeMarketplaceSummaryMutationNeedsRefresh(mutation))) {
                 scheduleMarketplaceSummaryHourlyWageRefresh({ force: true });
             }
         });
@@ -41954,7 +42099,9 @@
         }
 
         try {
-            const handleMutations = (mutations) => {
+            const handleMutations = (records) => {
+                const mutations = records.filter(record => !mooncakeIsMarketOrderUiMutation(record));
+                if (!mutations.length) return;
                 let needOrderBook = mutations.some(mooncakeMarketplaceOrderBookMutationNeedsRefresh);
                 let needSummary = mutations.some(mooncakeMarketplaceSummaryMutationNeedsRefresh);
                 let needMarketJumpHelpers = false;
@@ -42323,11 +42470,11 @@
             node = document.createElement('span');
             node.className = 'mooncake-market-inline-listing-age';
         }
-        const hourly = priceCell.querySelector('.mooncake-market-inline-hourly-wage:last-of-type');
-        const nativePrice = priceCell.querySelector('[class*="MarketplacePanel_price"]');
-        if (hourly) hourly.insertAdjacentElement('afterend', node);
-        else if (nativePrice?.parentElement) nativePrice.insertAdjacentElement('afterend', node);
-        else priceCell.appendChild(node);
+        const anchor = priceCell.querySelector('.mooncake-market-inline-hourly-wage') ||
+            priceCell.querySelector('[class*="MarketplacePanel_price"]');
+        if (anchor) {
+            if (anchor.nextElementSibling !== node) anchor.insertAdjacentElement('afterend', node);
+        } else if (priceCell.lastElementChild !== node) priceCell.appendChild(node);
         return node;
     }
 
@@ -42379,20 +42526,22 @@
                 (headers.length >= 3 ? headers.at(-1) : null);
             headerRow.insertBefore(header, actionHeader);
         }
-        header.textContent = isZH ? '时长' : 'Age';
+        const label = isZH ? '时长' : 'Age';
+        if (header.textContent !== label) header.textContent = label;
         header.title = isZH ? '挂单已存在时长' : 'Listing age';
 
         rows.forEach(row => {
             const existing = Array.from(row.querySelectorAll('.mooncake-listing-age-cell'));
             let cell = existing.shift() || document.createElement('td');
             existing.forEach(extra => extra.remove());
-            cell.className = 'mooncake-listing-age-cell';
+            if (!cell.classList.contains('mooncake-listing-age-cell')) cell.classList.add('mooncake-listing-age-cell');
             // The game can redraw a personal-listing row independently of the
             // header after creating a listing. Anchor the age column to the
             // native action cell instead of a transient child index.
             mooncakePlaceOrderBookCellBeforeAction(row, cell);
-            if (mooncakeIsOrderBookSeparatorRow(row)) {
-                cell.classList.add('mooncake-listing-age-separator');
+            const separator = mooncakeIsOrderBookSeparatorRow(row);
+            cell.classList.toggle('mooncake-listing-age-separator', separator);
+            if (separator) {
                 delete cell.dataset.mooncakeListingAgeSignature;
                 mooncakeSetListingAgeNode(cell, null);
                 cell.textContent = '';
@@ -42450,7 +42599,7 @@
         const copy = priceCell.cloneNode?.(true);
         copy?.querySelectorAll?.('.mooncake-market-inline-hourly-wage, .mooncake-market-inline-listing-age')
             .forEach(metric => metric.remove());
-        return String(copy?.textContent || priceCell.textContent || '').trim();
+        return String(copy?.textContent ?? priceCell.textContent ?? '').trim();
     }
 
     function mooncakeEnsureMarketplaceInlineHourlyWage(priceCell, side, label, title) {
@@ -42465,12 +42614,16 @@
             metric.className = 'mooncake-market-inline-hourly-wage';
             metric.setAttribute('data-mooncake-market-inline-hourly-wage', '1');
             metric.setAttribute('data-mooncake-market-inline-side', side);
+            metric.setAttribute('aria-label', `${label}: -`);
         }
-        metric.title = title;
-        metric.setAttribute('aria-label', `${label}: ${metric.textContent || '-'}`);
+        if (metric.title !== title) metric.title = title;
         const price = priceCell.querySelector?.('[class*="MarketplacePanel_price"]');
-        if (price?.parentElement) price.insertAdjacentElement('afterend', metric);
-        else priceCell.appendChild(metric);
+        if (price?.parentElement) {
+            if (price.nextElementSibling !== metric) price.insertAdjacentElement('afterend', metric);
+        } else {
+            const age = priceCell.querySelector(':scope > .mooncake-market-inline-listing-age');
+            if (metric.parentElement !== priceCell || metric.nextElementSibling !== age) priceCell.insertBefore(metric, age);
+        }
         return metric;
     }
 
@@ -42587,8 +42740,11 @@
             cell.tagName === 'TD' &&
             !cell.matches('.sell-hourly-wage-cell, .buy-hourly-wage-cell, [data-mooncake-summary-hourly-cell]')
         );
-        return nativeCells.find(cell => mooncakeGetMarketplaceSummaryCellKind(cell) === kind) ||
-            nativeCells[fallbackIndex] || null;
+        const named = nativeCells.find(cell => mooncakeGetMarketplaceSummaryCellKind(cell) === kind);
+        // During a partial React redraw another named column can temporarily
+        // occupy this index. Only use positional fallback for unlabelled cells.
+        const fallback = nativeCells[fallbackIndex];
+        return named || (fallback && !mooncakeGetMarketplaceSummaryCellKind(fallback) ? fallback : null);
     }
 
     function mooncakeCreateMarketplaceSummaryHourlyWageCell(side) {
@@ -42596,14 +42752,34 @@
         cell.className = side === 'buy' ? 'buy-hourly-wage-cell' : 'sell-hourly-wage-cell';
         cell.setAttribute('data-mooncake-summary-hourly-cell', side === 'buy' ? 'buy' : 'sell');
         cell.style.cssText = 'padding: 8px; text-align: center; font-size: 12px; cursor: pointer; font-variant-numeric: tabular-nums;';
+        cell.textContent = '…';
         return cell;
+    }
+
+    // Reconcile only our own two columns. React may rebuild either native
+    // anchor independently, or move one between the existing wage cells.
+    function mooncakeEnsureMarketplaceSummaryPair(row, ask, bid, kind, create) {
+        const slots = {};
+        for (const cell of Array.from(row.children)) {
+            if (!cell.matches(`.sell-hourly-wage-${kind}, .buy-hourly-wage-${kind}, [data-mooncake-summary-hourly-cell]`)) continue;
+            const side = cell.dataset.mooncakeSummaryHourlyCell;
+            if (!ask || !bid || (side !== 'sell' && side !== 'buy') || slots[side] ||
+                !cell.classList.contains(`${side}-hourly-wage-${kind}`)) {
+                cell.remove();
+            } else {
+                slots[side] = cell;
+            }
+        }
+        if (!ask || !bid) return null;
+        slots.sell ||= create('sell');
+        slots.buy ||= create('buy');
+        if (ask.nextElementSibling !== slots.sell) row.insertBefore(slots.sell, ask.nextElementSibling);
+        if (bid.nextElementSibling !== slots.buy) row.insertBefore(slots.buy, bid.nextElementSibling);
+        return slots;
     }
 
     function mooncakeEnsureMarketplaceSummaryHourlyWageHeaders(headerRow, askHeader, bidHeader) {
         if (!headerRow || !askHeader || !bidHeader) return false;
-        headerRow.querySelectorAll('.sell-hourly-wage-header, .buy-hourly-wage-header, [data-mooncake-summary-hourly-cell]')
-            .forEach(cell => cell.remove());
-
         const createHeader = side => {
             const header = document.createElement('th');
             header.className = side === 'buy' ? 'buy-hourly-wage-header' : 'sell-hourly-wage-header';
@@ -42620,40 +42796,75 @@
             return header;
         };
 
-        const sellHeader = createHeader('sell');
-        const buyHeader = createHeader('buy');
-        headerRow.insertBefore(sellHeader, askHeader.nextElementSibling);
-        headerRow.insertBefore(buyHeader, bidHeader.nextElementSibling);
-        return true;
+        return !!mooncakeEnsureMarketplaceSummaryPair(headerRow, askHeader, bidHeader, 'header', createHeader);
     }
 
-    // Worker prewarming can take several seconds on a cold mobile browser.
-    // Keep the table structure visible during that work, rather than making
-    // the hourly columns appear only after the asynchronous calculation ends.
-    function mooncakeRenderMarketplaceSummaryHourlyWagePlaceholders(rows, askColIndex, bidColIndex) {
-        Array.from(rows || []).forEach(row => {
-            if (!row?.isConnected) return;
-            Array.from(row.children)
-                .filter(cell => cell.matches?.('.sell-hourly-wage-cell, .buy-hourly-wage-cell, [data-mooncake-summary-hourly-cell]'))
-                .forEach(cell => cell.remove());
+    // Share one immutable context across a table. The per-item revision
+    // includes material dependencies and resets on cost-policy changes.
+    function mooncakeMarketplaceSummaryContext(table, itemHrid, marketData, inline) {
+        const key = marketData && JSON.stringify([
+            itemHrid, inline, isZH, mooncakeGetItemPricingRevision(itemHrid),
+            mooncakeHourlyWageColorProfileRevision, getEnhancementRouteObjective(),
+            mooncakeGetEnhancementStandardHourlyWage(), mooncakeCraftingProfileKey(),
+            mooncakeCharacterCalcSignature, getPlayerEnhanceParams()
+        ]);
+        const previous = table._mooncakeSummaryContext;
+        if (!previous || previous.key !== key || previous.source !== marketData?.marketData) {
+            table._mooncakeSummaryContext = { key, source: marketData?.marketData };
+        }
+        return table._mooncakeSummaryContext;
+    }
 
-            const bestAskCell = mooncakeGetMarketplaceSummaryNativeCell(row, 'ask', askColIndex);
-            const bestBidCell = mooncakeGetMarketplaceSummaryNativeCell(row, 'bid', bidColIndex);
-            if (!bestAskCell || !bestBidCell) return;
-
-            const sellCell = mooncakeCreateMarketplaceSummaryHourlyWageCell('sell');
-            const buyCell = mooncakeCreateMarketplaceSummaryHourlyWageCell('buy');
-            const bestAsk = parsePriceText(mooncakeGetMarketplaceNativePriceText(bestAskCell));
-            const bestBid = parsePriceText(mooncakeGetMarketplaceNativePriceText(bestBidCell));
-            sellCell.textContent = bestAsk > 0 ? '…' : '-';
-            buyCell.textContent = bestBid > 0 ? '…' : '-';
-            sellCell.style.color = 'var(--color-disabled)';
-            buyCell.style.color = 'var(--color-disabled)';
-            if (bestAsk > 0) sellCell.title = isZH ? '正在计算工时费' : 'Calculating hourly wage';
-            if (bestBid > 0) buyCell.title = isZH ? '正在计算工时费' : 'Calculating hourly wage';
-            row.insertBefore(sellCell, bestAskCell.nextElementSibling);
-            row.insertBefore(buyCell, bestBidCell.nextElementSibling);
-        });
+    // Keep finished values and lazy tooltips in place. Only changed quotes
+    // need a visible placeholder while their routes are being prewarmed.
+    function mooncakeRenderMarketplaceSummaryHourlyWagePlaceholders(rows, askColIndex, bidColIndex, context, inline) {
+        const pendingRows = [];
+        for (const row of rows) {
+            if (!row.isConnected) continue;
+            const levelCell = mooncakeGetMarketplaceSummaryNativeCell(row, 'item', 0);
+            const ask = mooncakeGetMarketplaceSummaryNativeCell(row, 'ask', askColIndex);
+            const bid = mooncakeGetMarketplaceSummaryNativeCell(row, 'bid', bidColIndex);
+            if (!levelCell || !ask || !bid || ask === bid || levelCell === ask || levelCell === bid) {
+                clearMarketplaceSummaryHourlyWageColumns(row);
+                continue;
+            }
+            const slots = inline ? null : mooncakeEnsureMarketplaceSummaryPair(
+                row, ask, bid, 'cell', mooncakeCreateMarketplaceSummaryHourlyWageCell
+            );
+            const enhancementLevel = Number(levelCell.textContent.match(/\+(\d+)/)?.[1] || 0);
+            const metrics = [];
+            for (const side of ['sell', 'buy']) {
+                const priceCell = side === 'sell' ? ask : bid;
+                const price = parsePriceText(mooncakeGetMarketplaceNativePriceText(priceCell));
+                if (inline && price < 0) {
+                    mooncakeRemoveMarketplaceInlineHourlyWages(priceCell, side);
+                    continue;
+                }
+                const label = inline && mooncakeGetMarketplaceInlineMetricLabel(enhancementLevel, side);
+                const cell = inline ? mooncakeEnsureMarketplaceInlineHourlyWage(
+                    priceCell, side, label, mooncakeGetMarketplaceInlineMetricTitle(enhancementLevel, side)
+                ) : slots[side];
+                const previous = cell._mooncakeSummaryValue;
+                if (previous?.context === context && previous.price === price && previous.side === side &&
+                    previous.enhancementLevel === enhancementLevel && previous.text === cell.textContent) continue;
+                cell._mooncakeSummaryValue = null;
+                cell._mooncakeTooltipHtml = '';
+                const placeholder = price > 0 ? '…' : '-';
+                if (inline) {
+                    if (cell.textContent !== `${label}:${placeholder}`) {
+                        mooncakeSetMarketplaceInlineHourlyWage(cell, { label, value: placeholder });
+                    }
+                } else {
+                    if (cell.textContent !== placeholder) cell.textContent = placeholder;
+                    cell.style.color = 'var(--color-disabled)';
+                    if (price > 0) cell.title = isZH ? '正在计算工时费' : 'Calculating hourly wage';
+                    else cell.removeAttribute('title');
+                }
+                if (price > 0) metrics.push({ side, price, priceCell, cell });
+            }
+            if (metrics.length) pendingRows.push({ row, enhancementLevel, metrics });
+        }
+        return pendingRows;
     }
 
     function mooncakeClearMarketplaceSummaryHourlyWageDataRetry(itemSummaryTable) {
@@ -42757,7 +42968,8 @@
             }
         };
 
-        if (pendingRows.length) processPendingRows();
+        // Paint native prices before calculating the two sides of the book.
+        if (pendingRows.length) requestAnimationFrame(processPendingRows);
     }
 
     function addHourlyWageToOrderBook(orderBookTable, itemHrid, enhancementLevel, side = 'sell') {
@@ -42896,12 +43108,11 @@
         }
         hourlyWageHeader.classList.toggle('mooncake-order-book-level-zero-economics-header', isLevelZeroEconomics);
         hourlyWageHeader.title = hourlyWageHeaderTitle;
-        hourlyWageHeader.textContent = isLevelZeroEconomics
-            ? levelZeroMetricLabel
-            : (isZH ? '工时费' : 'Hourly Wage');
-        hourlyWageHeader.style.cssText = isLevelZeroEconomics
-            ? 'padding: 8px; text-align: center; font-size: 12px;'
-            : 'padding: 8px; text-align: right; font-size: 12px;';
+        const headerLabel = isLevelZeroEconomics ? levelZeroMetricLabel : (isZH ? '工时费' : 'Hourly Wage');
+        if (hourlyWageHeader.textContent !== headerLabel) hourlyWageHeader.textContent = headerLabel;
+        hourlyWageHeader.style.padding = '8px';
+        hourlyWageHeader.style.textAlign = isLevelZeroEconomics ? 'center' : 'right';
+        hourlyWageHeader.style.fontSize = '12px';
 
         const objective = getEnhancementRouteObjective();
         const playerEnhanceSignature = `${mooncakeCharacterCalcSignature || 'live'}:${JSON.stringify(getPlayerEnhanceParams())}`;
@@ -43008,93 +43219,45 @@
             }
         };
 
-        if (pendingRows.length) processPendingRows();
+        if (pendingRows.length) requestAnimationFrame(processPendingRows);
     }
 
-    function mooncakeAddInlineHourlyWageToMarketplaceSummary(itemSummaryTable, itemHrid, marketData, renderGeneration) {
-        const table = itemSummaryTable?.matches?.('table')
-            ? itemSummaryTable
-            : itemSummaryTable?.querySelector?.('table');
-        const thead = table?.querySelector?.('thead');
-        const tbody = table?.querySelector?.('tbody');
-        const headerRow = thead?.querySelector?.('tr');
-        if (!table || !thead || !tbody || !headerRow || !marketData) return;
-
-        mooncakeRemoveMarketplaceSummaryHourlyWageColumns(table);
-        const headerCells = Array.from(headerRow.querySelectorAll('th'));
-        const findSummaryPriceHeader = kind => {
-            const classMatch = headerCells.find(cell => mooncakeGetMarketplaceSummaryCellKind(cell) === kind);
-            if (classMatch) return classMatch;
-            const patterns = kind === 'ask'
-                ? [/最佳.*出售价/, /出售价/, /售价/, /ask/i, /sell/i]
-                : [/最佳.*收购价/, /收购价/, /收价/, /bid/i, /buy/i];
-            return headerCells.find(cell => {
-                const text = (cell.textContent || '').replace(/\s+/g, '').trim();
-                return patterns.some(pattern => pattern.test(text));
-            }) || headerCells[kind === 'ask' ? 1 : 2] || null;
-        };
-        const askHeader = findSummaryPriceHeader('ask');
-        const bidHeader = findSummaryPriceHeader('bid');
-        const askColIndex = headerCells.indexOf(askHeader);
-        const bidColIndex = headerCells.indexOf(bidHeader);
-        if (!askHeader || !bidHeader || askColIndex < 0 || bidColIndex < 0) return;
-
-        const objective = getEnhancementRouteObjective();
-        const playerEnhanceSignature = `${mooncakeCharacterCalcSignature || 'live'}:${JSON.stringify(getPlayerEnhanceParams())}`;
-        const rows = Array.from(tbody.querySelectorAll('tr'));
-        const processMetric = (priceCell, side, enhancementLevel) => {
-            if (!priceCell) return;
-            const price = parsePriceText(mooncakeGetMarketplaceNativePriceText(priceCell));
-            if (price < 0) {
-                mooncakeRemoveMarketplaceInlineHourlyWages(priceCell, side);
-                return;
-            }
-            const label = mooncakeGetMarketplaceInlineMetricLabel(enhancementLevel, side);
-            const metric = mooncakeEnsureMarketplaceInlineHourlyWage(
-                priceCell,
-                side,
-                label,
-                mooncakeGetMarketplaceInlineMetricTitle(enhancementLevel, side)
-            );
-            if (!metric) return;
-            const signature = `${mooncakeGetItemPricingRevision(itemHrid)}|${mooncakeHourlyWageColorProfileRevision}|${objective}|${playerEnhanceSignature}|${itemHrid}|${enhancementLevel}|${side}|${price}`;
-            if (metric.dataset.mooncakeSummarySignature === signature) return;
-            metric.removeAttribute('data-mooncake-summary-signature');
-            metric._mooncakeTooltipHtml = '';
-            mooncakeSetMarketplaceInlineHourlyWage(metric, { label, value: '…' });
-            try {
-                if (enhancementLevel === 0) {
-                    mooncakeRenderMarketplaceInlineLevelZeroMetric(metric, itemHrid, side, price, marketData);
-                } else {
-                    mooncakeRenderMarketplaceInlineHourlyMetric(metric, itemHrid, enhancementLevel, price, marketData);
-                }
-                metric.dataset.mooncakeSummarySignature = signature;
-            } catch (err) {
-                mooncakeSetMarketplaceInlineHourlyWage(metric, { label });
-                metric.dataset.mooncakeSummarySignature = signature;
-                console.error('[Better Loot Tracker] 处理内嵌市场等级工时行时出错:', err);
-            }
-        };
-
-        const processSummaryRow = row => {
-            const levelCell = mooncakeGetMarketplaceSummaryNativeCell(row, 'item', 0);
-            const bestAskCell = mooncakeGetMarketplaceSummaryNativeCell(row, 'ask', askColIndex);
-            const bestBidCell = mooncakeGetMarketplaceSummaryNativeCell(row, 'bid', bidColIndex);
-            if (!levelCell || !bestAskCell || !bestBidCell) return;
-            const levelMatch = levelCell.textContent.trim().match(/\+([\d]+)/);
-            const enhancementLevel = levelMatch ? parseInt(levelMatch[1], 10) : 0;
-            processMetric(bestAskCell, 'sell', enhancementLevel);
-            processMetric(bestBidCell, 'buy', enhancementLevel);
-        };
-
-        mooncakeScheduleSummaryRows(table, itemHrid, rows, processSummaryRow, renderGeneration);
+    function mooncakeRenderMarketplaceSummaryMetric(cell, itemHrid, enhancementLevel, side, price, marketData, inline) {
+        if (inline) {
+            return enhancementLevel === 0
+                ? mooncakeRenderMarketplaceInlineLevelZeroMetric(cell, itemHrid, side, price, marketData)
+                : mooncakeRenderMarketplaceInlineHourlyMetric(cell, itemHrid, enhancementLevel, price, marketData);
+        }
+        cell.removeAttribute('title');
+        if (enhancementLevel === 0) {
+            return mooncakeRenderLevelZeroMarketComparisonCell(cell, itemHrid, side, price, marketData);
+        }
+        const result = calcHourlyWageAndMetrics(itemHrid, enhancementLevel, marketData, price);
+        if (!result) {
+            cell.textContent = '-';
+            return null;
+        }
+        const color = result.evaluation?.combinedColor || 'var(--color-disabled)';
+        const suffix = mooncakeGetTradeOffProtectSuffix(itemHrid, enhancementLevel, marketData, price, result.metrics);
+        cell.innerHTML = `<span style="color: ${color}; font-weight: bold; font-variant-numeric: tabular-nums;">${mooncakeBuildOrderBookHourlyWageHtml(result.hourlyWage, suffix)}</span>`;
+        bindTooltip(cell, () => buildTooltipHtml(enhancementLevel, result.metrics, price, {
+            itemHrid,
+            marketData,
+            evaluation: result.evaluation,
+            includeRiskComparison: true,
+            includeRivalHourly: true
+        }));
+        return result;
     }
 
     // Keep both layouts on the same two-row, 8 ms frame budget.
     function mooncakeScheduleSummaryRows(table, itemHrid, rows, processSummaryRow, renderGeneration) {
+        table._mooncakeSummaryScheduledGeneration = renderGeneration;
+        if (!rows.length) return;
         let rowIndex = 0;
         const processSummaryBatch = () => {
-            if (renderGeneration !== _summaryRenderGeneration || !table.isConnected ||
+            if (renderGeneration !== _summaryRenderGeneration || !table.isConnected || !isMarketplaceHourlyWageEnabled() ||
+                mooncakeDeferVisibleRefresh('market-summary', () => scheduleMarketplaceSummaryHourlyWageRefresh({ force: true })) ||
                 mooncakeGetMarketplaceSummaryItemHrid(table) !== itemHrid) return;
             const startedAt = performance.now();
             let processed = 0;
@@ -43106,35 +43269,50 @@
             if (rowIndex < rows.length) requestAnimationFrame(processSummaryBatch);
         };
 
-        const prewarmLevels = new Set();
-        for (const row of rows) {
-            const match = row.querySelector('td')?.textContent?.match(/\+(\d+)/);
-            if (Number(match?.[1]) > 0) prewarmLevels.add(Number(match[1]));
+        const prewarmLevels = new Set(rows.map(job => job.enhancementLevel).filter(level => level > 0));
+        if (!prewarmLevels.size) {
+            processSummaryBatch();
+            return;
         }
         const maxLevel = Math.max(...prewarmLevels);
         if (maxLevel >= MOONCAKE_MIRROR_OUTPUT_MIN_LEVEL) {
             for (let level = 1; level <= maxLevel; level++) prewarmLevels.add(level);
         }
-        const prewarmItemHrids = [itemHrid];
-        if (String(itemHrid || '').endsWith('_refined')) {
-            const relation = mooncakeGetRefinementActionForItem(itemHrid);
-            if (relation?.refinedHrid === itemHrid && relation.baseHrid) prewarmItemHrids.push(relation.baseHrid);
+        // A price edit while the worker is busy only changes the eventual
+        // quote, not the enhancement probabilities. Share that in-flight
+        // work for the same item, profile and level set, never the results.
+        const context = table._mooncakeSummaryContext;
+        const levels = [...prewarmLevels];
+        const key = levels.join(',');
+        let warming = table._mooncakeSummaryPrewarm;
+        if (!warming || warming.context !== context || warming.key !== key) {
+            const hrids = new Set([itemHrid]);
+            if (itemHrid.endsWith('_refined')) {
+                const relation = mooncakeGetRefinementActionForItem(itemHrid);
+                if (relation?.refinedHrid === itemHrid && relation.baseHrid) hrids.add(relation.baseHrid);
+            }
+            const promise = Promise.all([...hrids].map(hrid =>
+                prewarmEnhancelateLevels(hrid, levels, { includeExact: true })
+            )).catch(() => false);
+            warming = table._mooncakeSummaryPrewarm = { context, key, promise };
         }
-        Promise.all([...new Set(prewarmItemHrids)].map(hrid =>
-            prewarmEnhancelateLevels(hrid, [...prewarmLevels], { includeExact: true })
-        ))
-            .catch(() => false)
-            .then(() => {
-                if (!table.isConnected) return;
-                if (renderGeneration === _summaryRenderGeneration) {
-                    processSummaryBatch();
-                    return;
-                }
-                const currentItemHrid = mooncakeGetMarketplaceSummaryItemHrid(table);
-                if (currentItemHrid === itemHrid && mooncakeIsVisibleElement(table)) {
-                    scheduleMarketplaceSummaryHourlyWageRefresh({ force: true });
-                }
-            });
+        warming.promise.then(() => {
+            if (table._mooncakeSummaryPrewarm === warming) table._mooncakeSummaryPrewarm = null;
+            if (!table.isConnected) return;
+            if (renderGeneration === _summaryRenderGeneration) {
+                processSummaryBatch();
+                return;
+            }
+            // A newer batch already owns the placeholders. Restarting it
+            // from every older completion can indefinitely postpone all
+            // rows. Only recover an interrupted, unscheduled render.
+            if (table._mooncakeSummaryScheduledGeneration !== renderGeneration ||
+                !isMarketplaceHourlyWageEnabled() || mooncakeGetVisibleMarketplaceSummaryTable() !== table) return;
+            const currentItemHrid = mooncakeGetMarketplaceSummaryItemHrid(table);
+            if (currentItemHrid === itemHrid && mooncakeIsVisibleElement(table)) {
+                scheduleMarketplaceSummaryHourlyWageRefresh({ force: true });
+            }
+        });
     }
 
     function addHourlyWageToMarketplaceSummary(itemSummaryTable) {
@@ -43163,28 +43341,22 @@
 
         const marketData = getMarketData();
 
-        if (mooncakeShouldUseMobileMarketTableLayout()) {
+        const inline = mooncakeShouldUseMobileMarketTableLayout();
+        if (inline) {
+            mooncakeRemoveMarketplaceSummaryHourlyWageColumns(table);
             if (!marketData) {
                 mooncakeRemoveMarketplaceInlineHourlyWages(table);
                 mooncakeScheduleMarketplaceSummaryHourlyWageDataRetry(table, itemHrid);
                 return;
             }
-            mooncakeClearMarketplaceSummaryHourlyWageDataRetry(table);
-            return mooncakeAddInlineHourlyWageToMarketplaceSummary(
-                table,
-                itemHrid,
-                marketData,
-                renderGeneration
-            );
+        } else {
+            mooncakeRemoveMarketplaceInlineHourlyWages(table);
         }
-        mooncakeRemoveMarketplaceInlineHourlyWages(table);
-
-        // 汇总表会异步重绘行，不能因表头已存在就返回；先清掉旧注入再重建。
-        mooncakeRemoveMarketplaceSummaryHourlyWageColumns(table);
-
-        // 获取表头单元格
-        const headerCells = Array.from(headerRow.querySelectorAll('th'));
+        const headerCells = Array.from(headerRow.querySelectorAll('th')).filter(cell =>
+            !cell.matches('.sell-hourly-wage-header, .buy-hourly-wage-header, [data-mooncake-summary-hourly-cell]')
+        );
         if (headerCells.length < 3) {
+            clearMarketplaceSummaryHourlyWageColumns(table);
             return;
         }
 
@@ -43211,102 +43383,46 @@
         const bidColIndex = headerCells.indexOf(bidHeader);
         if (!askHeader || !bidHeader || askColIndex < 0 || bidColIndex < 0) return;
 
-        if (!mooncakeEnsureMarketplaceSummaryHourlyWageHeaders(headerRow, askHeader, bidHeader)) return;
+        if (!inline && !mooncakeEnsureMarketplaceSummaryHourlyWageHeaders(headerRow, askHeader, bidHeader)) return;
 
-        // Render the column shell before the worker has prewarmed every route.
-        // This pass deliberately does no enhancement math, so market redraws
-        // cannot leave the summary table looking as if the feature is off.
-        const rows = Array.from(tbody.querySelectorAll('tr'));
-        mooncakeRenderMarketplaceSummaryHourlyWagePlaceholders(rows, askColIndex, bidColIndex);
-
+        const context = mooncakeMarketplaceSummaryContext(table, itemHrid, marketData, inline);
+        const rows = mooncakeRenderMarketplaceSummaryHourlyWagePlaceholders(
+            tbody.querySelectorAll('tr'), askColIndex, bidColIndex, context, inline
+        );
         if (!marketData) {
             mooncakeScheduleMarketplaceSummaryHourlyWageDataRetry(table, itemHrid);
             return;
         }
         mooncakeClearMarketplaceSummaryHourlyWageDataRetry(table);
 
-        const processSummaryRow = (row) => {
-            try {
-                // A delayed batch may meet a row that was already decorated by
-                // a newer pass. Drop only our marked cells and rebuild from the
-                // four native columns so one row can never retain a third cell.
-                Array.from(row.children)
-                    .filter(cell => cell.matches?.('.sell-hourly-wage-cell, .buy-hourly-wage-cell, [data-mooncake-summary-hourly-cell]'))
-                    .forEach(cell => cell.remove());
-
-                const levelCell = mooncakeGetMarketplaceSummaryNativeCell(row, 'item', 0);
-                const bestAskCell = mooncakeGetMarketplaceSummaryNativeCell(row, 'ask', askColIndex);
-                const bestBidCell = mooncakeGetMarketplaceSummaryNativeCell(row, 'bid', bidColIndex);
-                if (!levelCell || !bestAskCell || !bestBidCell) return;
-
-                // 提取强化等级
-                const levelText = levelCell.textContent.trim();
-                const levelMatch = levelText.match(/\+([\d]+)/);
-                let enhancementLevel = 0; // 默认强化等级为0
-                if (levelMatch) {
-                    enhancementLevel = parseInt(levelMatch[1], 10);
-                }
-
-                const bestAskText = bestAskCell.textContent.trim();
-                const bestBidText = bestBidCell.textContent.trim();
-
-                const sellHourlyWageCell = mooncakeCreateMarketplaceSummaryHourlyWageCell('sell');
-                const buyHourlyWageCell = mooncakeCreateMarketplaceSummaryHourlyWageCell('buy');
-
-                // 对于强化等级为0的行，显示价格与制作成本之间的差额
-                if (enhancementLevel === 0) {
-                    const bestAsk = parsePriceText(bestAskText);
-                    const bestBid = parsePriceText(bestBidText);
-                    mooncakeRenderLevelZeroMarketComparisonCell(sellHourlyWageCell, itemHrid, 'sell', bestAsk, marketData);
-                    mooncakeRenderLevelZeroMarketComparisonCell(buyHourlyWageCell, itemHrid, 'buy', bestBid, marketData);
-                } else {
-                    const bestAsk = parsePriceText(bestAskText);
-                    const bestBid = parsePriceText(bestBidText);
-                    const sellResult = calcHourlyWageAndMetrics(itemHrid, enhancementLevel, marketData, bestAsk);
-                    const buyResult = calcHourlyWageAndMetrics(itemHrid, enhancementLevel, marketData, bestBid);
-
-                    if (sellResult) {
-                        const sellColor = sellResult.evaluation?.combinedColor || 'var(--color-disabled)';
-                        const sellTradeOffSuffix = mooncakeGetTradeOffProtectSuffix(itemHrid, enhancementLevel, marketData, bestAsk, sellResult.metrics);
-                        sellHourlyWageCell.innerHTML = `<span style="color: ${sellColor}; font-weight: bold; font-variant-numeric: tabular-nums;">${mooncakeBuildOrderBookHourlyWageHtml(sellResult.hourlyWage, sellTradeOffSuffix)}</span>`;
-                        bindTooltip(sellHourlyWageCell, () => buildTooltipHtml(enhancementLevel, sellResult.metrics, bestAsk, {
-                            itemHrid,
-                            marketData,
-                            evaluation: sellResult.evaluation,
-                            includeRiskComparison: true,
-                            includeRivalHourly: true
-                        }));
+        const processSummaryRow = ({ row, enhancementLevel, metrics }) => {
+            if (!table.contains(row)) return;
+            // Native price text may be replaced while the worker is busy.
+            // The observer will enqueue the new quote. Never publish the old one.
+            const levelCell = mooncakeGetMarketplaceSummaryNativeCell(row, 'item', 0);
+            if (!levelCell || Number(levelCell.textContent.match(/\+(\d+)/)?.[1] || 0) !== enhancementLevel) return;
+            for (const { side, price, priceCell, cell } of metrics) {
+                if (!row.contains(cell) || !row.contains(priceCell) ||
+                    parsePriceText(mooncakeGetMarketplaceNativePriceText(priceCell)) !== price) continue;
+                try {
+                    const result = mooncakeRenderMarketplaceSummaryMetric(
+                        cell, itemHrid, enhancementLevel, side, price, marketData, inline
+                    );
+                    // Missing inputs can recover on a later refresh. A copied
+                    // DOM node must also get its own live tooltip builder.
+                    if (result) cell._mooncakeSummaryValue = { context, price, side, enhancementLevel, text: cell.textContent };
+                } catch (err) {
+                    if (inline) {
+                        mooncakeSetMarketplaceInlineHourlyWage(cell, {
+                            label: mooncakeGetMarketplaceInlineMetricLabel(enhancementLevel, side)
+                        });
                     } else {
-                        sellHourlyWageCell.textContent = '-';
-                        sellHourlyWageCell.style.color = 'var(--color-disabled)';
+                        cell.textContent = '-';
                     }
-
-                    if (buyResult) {
-                        const buyColor = buyResult.evaluation?.combinedColor || 'var(--color-disabled)';
-                        const buyTradeOffSuffix = mooncakeGetTradeOffProtectSuffix(itemHrid, enhancementLevel, marketData, bestBid, buyResult.metrics);
-                        buyHourlyWageCell.innerHTML = `<span style="color: ${buyColor}; font-weight: bold; font-variant-numeric: tabular-nums;">${mooncakeBuildOrderBookHourlyWageHtml(buyResult.hourlyWage, buyTradeOffSuffix)}</span>`;
-                        bindTooltip(buyHourlyWageCell, () => buildTooltipHtml(enhancementLevel, buyResult.metrics, bestBid, {
-                            itemHrid,
-                            marketData,
-                            evaluation: buyResult.evaluation,
-                            includeRiskComparison: true,
-                            includeRivalHourly: true
-                        }));
-                    } else {
-                        buyHourlyWageCell.textContent = '-';
-                        buyHourlyWageCell.style.color = 'var(--color-disabled)';
-                    }
+                    console.error('[Better Loot Tracker] 处理市场各等级挂单行时出错:', err);
                 }
-
-                // Direct native anchors make each row exactly:
-                // item / ask / sell hourly / bid / buy hourly / view all.
-                row.insertBefore(sellHourlyWageCell, bestAskCell.nextElementSibling);
-                row.insertBefore(buyHourlyWageCell, bestBidCell.nextElementSibling);
-            } catch (err) {
-                console.error('[Better Loot Tracker] 处理市场各等级挂单行时出错:', err);
             }
         };
-
         mooncakeScheduleSummaryRows(table, itemHrid, rows, processSummaryRow, renderGeneration);
     }
 
@@ -43332,6 +43448,14 @@
                 (marketControl?.closest?.('[class*="MarketplacePanel"]') || mooncakeIsQ7MarketNavigationClick(target))) {
                 mooncakeTouchListingTimeMarket();
             }
+            // Opening or editing an order does not change the selected item.
+            // Let the modal handle its own input and leave real book/quote
+            // updates to their observers. Keep navigation and cancel intact.
+            if (target.closest(MOONCAKE_ORDER_MODAL_CONTENT_SELECTOR) ||
+                marketControl?.closest('[class*="MarketplacePanel_newListingButtonsContainer"]') ||
+                (marketControl?.closest('[class*="MarketplacePanel_orderBooksContainer"], [class*="MarketplacePanel_itemSummaryTable"]') &&
+                    (marketControl.querySelector('[class*="MarketplacePanel_actionButtonText"]') ||
+                        /购买|出售|\b(?:buy|sell)\b/i.test(mooncakeGetMarketplaceNavigationButtonText(marketControl))))) return;
             if (!isMooncakeInjectedMarketClick && (marketControl || navControl)) {
                 scheduleMooncakeMarketJumpHelpers(120);
                 if (_pendingMarketJumpFollowupTimer) clearTimeout(_pendingMarketJumpFollowupTimer);

@@ -38,7 +38,7 @@ let columns={average:true,median:true,volume:true,buySell:true,range:true,hourly
 const mooncakeIsEnhanceableItem=hrid=>hrid==='/items/equipment';
 const mooncakeIsMarketHistoryCardSellFirst=()=>sellFirst, mooncakeGetMarketHistoryMobileColumns=()=>columns;
 const getMarketData=()=>({}), mooncakeFormatHourlyWage=value=>(value/1e6).toFixed(2)+'M';
-const mooncakeCalcHourlyWageResultByPrice=(hrid,level,price)=>({hourlyWage:price-53040000,evaluation:{combinedColor:'#a8dccc'}});
+const mooncakeCalcMarketHistoryHourlyWageResultByPrice=(hrid,level,price)=>({hourlyWage:price-53040000,evaluation:{combinedColor:'#a8dccc'}});
 const mooncakeIsPhoneMarketUi=()=>false, mooncakeYieldMarketHistoryCardToSunny=()=>false;
 const mooncakeElevateMarketHistoryStacking=()=>{}, mooncakeBindMarketHistoryPriceTooltips=()=>{};
 const mooncakeReadMarketHistoryFloatPosition=()=>null, mooncakeShouldUseViewportHistoryPosition=()=>false;

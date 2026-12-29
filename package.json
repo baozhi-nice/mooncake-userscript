@@ -29,6 +29,7 @@
     "benchmark:listing-time": "node scripts/benchmark-listing-time.mjs",
     "benchmark:market-history": "node scripts/benchmark-market-history.mjs",
     "test:market-card-layout": "node scripts/test-market-history-card-layout.mjs",
+    "test:market-card-refresh": "node scripts/test-market-history-card-refresh.mjs",
     "test:personal-trades": "node scripts/test-market-personal-trade-history.mjs",
     "test:market-trades": "node scripts/test-market-trade-log.mjs",
     "test:market-rules": "node scripts/test-market-rules-2026.mjs",

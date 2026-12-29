@@ -45,14 +45,40 @@ assert.equal(next[0].previewKey,records[0].previewKey, 'enhancement must preserv
 assert.equal(next[0].item.hash,upgraded.hash);
 assert.equal(next[0].enhancementLevel,4);
 
-// The current hat can drop into the same stack as a queued hat. Both
-// actions keep their own slot, while repeated material requirements merge.
+// The queue lists actions, but the preview lists the inventory stacks they use.
+const trident = item('/items/blooming_trident', 0, 4);
+const queuedTrident = n => ({
+    ...equipment, itemHrid: trident.itemHrid, enhancementLevel: 0, itemHash: trident.hash,
+    actionKey: 'id:' + n, actionIndexes: [n - 1]
+});
+const repeated = {sourceQueue: {
+    equipment: [equipment, queuedTrident(4), queuedTrident(5)],
+    protection: [protection], materials: [material, material], actionCount: 3
+}};
+const stacked = collect(repeated, [hat, trident, mirror, cloth]);
+assert.deepEqual(Array.from(stacked, row => row.item), [hat, trident, mirror, cloth],
+    'two identical queued tridents share one native card, with all other stacks in order');
+assert.equal(stacked[1].item.count, 4, 'the real stock is neither the number of actions nor their sum');
+assert.equal(stacked[1].previewKey, 'equipment:id:4');
+assert.equal(repeated.sourceQueue.equipment.length, 3, 'merging previews must not remove actions');
+assert.equal(repeated.sourceQueue.actionCount, 3);
+const missingTridents = collect(repeated, [hat, mirror, cloth]).filter(row => row.itemHrid === trident.itemHrid);
+assert.equal(missingTridents.length, 1);
+assert.equal(missingTridents[0].available, false);
+assert.equal(missingTridents[0].item.count, 0);
+const direct = new Map([['42::' + trident.hash, trident]]);
+assert.equal(collect(repeated, direct, direct, 42).filter(row => row.item === trident).length, 1);
+
+// Split again when the active equipment leaves the queued stack, without
+// replacing the active card or changing the material/protection keys.
 const twoHats = level => collect({sourceQueue: {...section.sourceQueue, equipment: [
     { ...equipment, enhancementLevel: level }, { ...equipment, actionKey: 'id:101', actionIndexes: [1] }
 ]}}, [hat, upgraded, cloth, mirror]);
-assert.deepEqual(Array.from(twoHats(3), row => row.previewKey), Array.from(twoHats(4), row => row.previewKey),
-    'reaching a queued enhancement level cannot move any card');
-assert.equal(twoHats(3).length, 4);
+const mergedHats = twoHats(3), splitHats = twoHats(4);
+assert.deepEqual(Array.from(mergedHats, row => row.item), [hat, mirror, cloth]);
+assert.deepEqual(Array.from(splitHats, row => row.item), [upgraded, hat, mirror, cloth]);
+assert.deepEqual(Array.from(mergedHats, row => row.previewKey),
+    Array.from(splitHats, row => row.previewKey).filter(key => key !== 'equipment:id:101'));
 
 const missing = collect(section, [item('/items/hat',3,0), cloth]);
 assert.equal(missing[0].available,false);
@@ -79,6 +105,17 @@ assert.equal(pending.item.hash,upgraded.hash,'raw packets must use the updated a
 assert.equal(pending.previewKey,records[0].previewKey,'result/native-data handoff must retain the component');
 const combined = collect(handoffSection,[{...upgraded,count:5}],[{...rawResult,count:6}])[0];
 assert.equal(combined.item.count,6,'a result joining an existing stack must use the confirmed count');
+const earlier = {...equipment, actionKey:'id:99', enhancementLevel:4};
+const late = collect({sourceQueue:{equipment:[earlier, handoffEquipment], protection:[], materials:[]}},
+    [{...upgraded,count:5}], [{...rawResult,count:6}]);
+assert.equal(late.length,1);
+assert.equal(late[0].previewKey,'equipment:id:99');
+assert.equal(late[0].item.count,6,'an overlapping later result must take precedence over stale native stock');
+assert.equal(late[0].item.hash,upgraded.hash);
+const fallback = collect({sourceQueue:{equipment:[{...equipment,allowLevelReconcile:true}, earlier],
+    protection:[], materials:[]}}, [upgraded]);
+assert.equal(fallback.length,1,'use the resolved level when the only matching inventory stack has changed');
+assert.equal(fallback[0].item,upgraded);
 assert.equal(collect({...handoffSection,sourceQueue:{...handoffSection.sourceQueue,
     equipment:[{...handoffEquipment,allowLevelReconcile:false}]}},fullInventory,[rawResult])[0].available,false,
     'after handoff use native availability rather than an old result snapshot');
@@ -158,6 +195,20 @@ assert.equal(collect({sourceQueue:{equipment:[],protection:[],materials:[]}},ful
     advance(4500);
     assert.equal(read().length, 0, 'a terminal action does not persist without further packets');
     assert.equal(pending.size, 0, 'the result timer is not a poller');
+
+    const a = {...first, id:104, primaryItemHash:trident.hash, enhancingMaxLevel:10};
+    const b = {...a, id:105, ordinal:2, enhancingMaxLevel:12, secondaryItemHash:trident.hash};
+    c.characterInventoryItems = [trident, hat, mirror, cloth];
+    c.mooncakeReplaceCharacterActions([a, {...first, id:106, ordinal:1}, b], 'websocket-init');
+    assert.equal(c.mooncakeWarehouseGetQueuePlan().actionCount,3);
+    assert.deepEqual(Array.from(read(), row => row.item), [trident, hat, mirror, cloth],
+        'nonadjacent actions, different targets and self-protection still draw one card per stack');
+    c.mooncakeMergeCharacterActionUpdates([{id:a.id, isDone:true}], 'websocket-actions');
+    assert.equal(c.mooncakeWarehouseGetQueuePlan().actionCount,2);
+    assert.deepEqual(Array.from(read(), row => row.item), [hat, trident, mirror, cloth],
+        'removing the earlier action keeps the remaining copy in queue order');
+    c.mooncakeMergeCharacterActionUpdates([{id:b.id, isDone:true}], 'websocket-actions');
+    assert.deepEqual(Array.from(read(), row => row.item), [hat, mirror, cloth]);
 }
 
 // Native category views have no custom layout root. Hiding the inventory must

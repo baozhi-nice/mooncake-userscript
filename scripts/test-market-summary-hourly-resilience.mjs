@@ -21,7 +21,7 @@ assert.match(
 );
 assert.match(
     source,
-    /function mooncakeRenderMarketplaceSummaryHourlyWagePlaceholders\([\s\S]{0,2200}?sellCell\.textContent = bestAsk > 0 \? '…' : '-';[\s\S]{0,300}?buyCell\.textContent = bestBid > 0 \? '…' : '-';/,
+    /function mooncakeRenderMarketplaceSummaryHourlyWagePlaceholders\([\s\S]{0,1500}?for \(const side of \['sell', 'buy'\]\)[\s\S]{0,1500}?const placeholder = price > 0 \? '…' : '-';[\s\S]{0,450}?cell\.textContent = placeholder;/,
     'summary rows must preserve visible placeholders while route data is prewarming'
 );
 
@@ -41,8 +41,12 @@ assert.match(
 assert.match(
     scheduler,
     /if \(renderGeneration === _summaryRenderGeneration\) \{[\s\S]{0,240}?return;[\s\S]{0,1800}?scheduleMarketplaceSummaryHourlyWageRefresh\(\{ force: true \}\)/,
-    'a completed stale prewarm must wake the newest summary renderer'
+    'a completed stale prewarm must recover an interrupted summary renderer'
 );
+assert.match(scheduler, /table\._mooncakeSummaryScheduledGeneration !== renderGeneration/,
+    'a stale prewarm must never restart a newer scheduled batch');
+assert.match(source, /previous\?\.context === context[\s\S]{0,250}?previous\.text === cell\.textContent\) continue;/,
+    'a completed, unchanged cell must skip prewarming, rendering and calculation');
 assert.match(
     source,
     /state\.attempt >= MOONCAKE_SUMMARY_HOURLY_DATA_RETRY_DELAYS\.length/,
@@ -74,9 +78,10 @@ if (process.argv.includes('--serve')) {
         'mooncakeGetVisibleMarketplaceSummaryTable', 'mooncakeGetMarketplaceSummaryItemHrid',
         'mooncakeMarketplaceSummaryMutationNeedsRefresh', 'mooncakeObserveMarketplaceSummaryPrices',
         'mooncakeHasVisibleMarketplacePricingSurface', 'scheduleMarketplaceSummaryHourlyWageRefresh', 'hookEnhancementDetailTable',
-        'mooncakeMarketplaceOrderBookMutationNeedsRefresh',
+        'mooncakeIsMarketTileMutation', 'mooncakeIsMarketOrderUiMutation', 'mooncakeMarketplaceOrderBookMutationNeedsRefresh',
         'mooncakeGetMarketplaceSummaryCellKind', 'mooncakeGetMarketplaceSummaryNativeCell',
         'mooncakeCreateMarketplaceSummaryHourlyWageCell', 'mooncakeEnsureMarketplaceSummaryHourlyWageHeaders',
+        'mooncakeEnsureMarketplaceSummaryPair', 'mooncakeMarketplaceSummaryContext', 'mooncakeRenderMarketplaceSummaryMetric',
         'mooncakeRenderMarketplaceSummaryHourlyWagePlaceholders', 'mooncakeClearMarketplaceSummaryHourlyWageDataRetry',
         'mooncakeScheduleMarketplaceSummaryHourlyWageDataRetry', 'mooncakeRemoveMarketplaceSummaryHourlyWageColumns',
         'mooncakeRemoveMarketplaceInlineHourlyWages', 'clearMarketplaceSummaryHourlyWageColumns',
@@ -113,13 +118,16 @@ if (process.argv.includes('--serve')) {
     const isMarketplaceHourlyWageEnabled=()=>enabled,mooncakeShouldUseMobileMarketTableLayout=()=>compact;
     const mooncakeFindCurrentMarketItemNode=()=>document.querySelector('[class*="MarketplacePanel_currentItem"]');
     const mooncakeIsEnhanceableItem=hrid=>hrid?.startsWith('/items/equipment_');
-    const getMarketData=()=>available?{marketData:{}}:null,getEnhancementRouteObjective=()=> 'standard',getPlayerEnhanceParams=()=>({});
-    const prewarmEnhancelateLevels=()=>new Promise(resolve=>setTimeout(resolve,warmDelay)),mooncakeGetRefinementActionForItem=()=>null;
+    let marketRoot={},objective='standard',standard=1e6,player={},profile='live',prewarms=0,zeroCalls=0,missingPrice=0;
+    const getMarketData=()=>available?{marketData:marketRoot}:null,getEnhancementRouteObjective=()=>objective,getPlayerEnhanceParams=()=>player;
+    const mooncakeGetEnhancementStandardHourlyWage=()=>standard,mooncakeCraftingProfileKey=()=>profile;
+    const prewarmEnhancelateLevels=()=>{prewarms++;return new Promise(resolve=>setTimeout(resolve,warmDelay))},mooncakeGetRefinementActionForItem=()=>null;
     const mooncakeGetTradeOffProtectSuffix=()=>'',mooncakeBuildOrderBookHourlyWageHtml=value=>(value/1e6).toFixed(2)+'M/h';
     const mooncakeFormatSignedHourlyWage=value=>(value/1e6).toFixed(2)+'M';
-    function calcHourlyWageAndMetrics(hrid,level,data,price){if(price<=0)return null;calls++;return {hourlyWage:price*.96-(hrid==='/items/equipment_b'?80e6:100e6),metrics:{},evaluation:{combinedColor:'#8ce4a6'}};}
-    const bindTooltip=(node,content)=>{node._mooncakeTooltipHtml=content},buildTooltipHtml=()=>'';
-    const mooncakeRenderLevelZeroMarketComparisonCell=node=>node.textContent='0',mooncakeRenderMarketplaceInlineLevelZeroMetric=noop;
+    function calcHourlyWageAndMetrics(hrid,level,data,price){if(price<=0)return null;calls++;if(price===missingPrice)return null;return {hourlyWage:price*.96-(hrid==='/items/equipment_b'?80e6:100e6),metrics:{},evaluation:{combinedColor:'#8ce4a6'}};}
+    const bindTooltip=(node,content)=>{node._mooncakeTooltipHtml=content},buildTooltipHtml=(level,metrics,price,{itemHrid})=>[itemHrid,level,price].join('|');
+    function mooncakeRenderLevelZeroMarketComparisonCell(node,hrid,side,price){zeroCalls++;node.textContent=side+' '+price;bindTooltip(node,()=>side+' '+price);return {side,price}}
+    const mooncakeRenderMarketplaceInlineLevelZeroMetric=mooncakeRenderLevelZeroMarketComparisonCell;
     const subscriptions=new Map();
     const mooncakeVisibleRefreshes=new Map();let mooncakeVisibleRefreshListenerStarted=false;
     let fixtureHidden=false;Object.defineProperty(document,'hidden',{configurable:true,get:()=>fixtureHidden});
@@ -134,7 +142,118 @@ if (process.argv.includes('--serve')) {
     function expect(condition,message){if(!condition)throw Error(message)}
     function complete(target=table()){expect(target?.querySelectorAll('thead [data-mooncake-summary-hourly-cell]').length===2,'工时表头缺失');expect(target.querySelectorAll('tbody [data-mooncake-summary-hourly-cell]').length===6,'工时单元格缺失或重复');expect(![...target.querySelectorAll('tbody [data-mooncake-summary-hourly-cell]')].some(node=>node.textContent==='…'),'计算未完成');}
     async function clear(){stage.replaceChildren();scheduleMarketplaceSummaryHourlyWageRefresh({force:true});await wait(70);enabled=true;available=true;compact=false;warmDelay=0;}
+    async function refresh(delay=80){scheduleMarketplaceSummaryHourlyWageRefresh({force:true});await wait(delay)}
+    function watchTable(){
+      let changes=0;
+      const observer=new MutationObserver(records=>changes+=records.length);
+      observer.observe(table(),{childList:true,subtree:true});
+      return ()=>{observer.disconnect();return changes};
+    }
+    async function checkSummaryReuse(check){
+      await check('窄屏原生报价清空后不把插件工时当成报价',async()=>{
+        compact=true;mount();await wait(200);
+        const cell=table().querySelector('tbody .MarketplacePanel_bestAskPrice__fixture');
+        const price=cell.querySelector('.MarketplacePanel_price__fixture');
+        const metric=cell.querySelector('.mooncake-market-inline-hourly-wage');
+        expect(metric,'缺少初始工时');
+        cell.replaceChildren(metric);
+        expect(mooncakeGetMarketplaceNativePriceText(cell)==='','误读工时数字');
+        await wait(180);
+        expect(!cell.querySelector('.mooncake-market-inline-hourly-wage'),'空报价仍有工时');
+        cell.prepend(price);await wait(180);
+        expect(cell.querySelector('.mooncake-market-inline-hourly-wage'),'报价恢复后没有重新计算');
+      });
+      await check('单列重挂时不把另一侧报价当成缺失价格',async()=>{
+        mount();await wait(180);complete();
+        const row=table().querySelector('tbody tr');
+        const ask=row.querySelector('.MarketplacePanel_bestAskPrice__fixture');
+        const bid=row.querySelector('.MarketplacePanel_bestBidPrice__fixture');
+        ask.remove();await wait(180);
+        expect(!row.querySelector('[data-mooncake-summary-hourly-cell]'),'错位时保留了失效的工时');
+        bid.before(ask);await wait(180);complete();
+      });
+      await check('同物品连续刷新，旧预热不能反复重启新任务',async()=>{
+        warmDelay=220;const before=calls,start=_summaryRenderGeneration,warmed=prewarms;
+        mount();await wait(10);
+        expect(table().querySelector('.sell-hourly-wage-cell')?.textContent==='…','等待预热时缺少占位');
+        table().querySelector('.MarketplacePanel_price__fixture').firstChild.nodeValue='200M';
+        await refresh(480);complete();
+        expect(_summaryRenderGeneration-start===2 && calls-before===6 && prewarms===warmed+1,'旧预热反复重启或重算');
+        expect(table().querySelector('.sell-hourly-wage-cell').textContent==='92.00M/h','重用预热时没有应用最新报价');
+      });
+      await check('预热中断且没有新任务时可自行恢复',async()=>{
+        warmDelay=220;mount();await wait(10);_summaryRenderGeneration++;
+        warmDelay=0;await wait(400);complete();
+      });
+      await check('20 级同价刷新无重绘，单个原生报价变更只重算一格',async()=>{
+        const body=mount().querySelector('tbody');
+        body.replaceChildren(...Array.from({length:20},(_,index)=>{
+          const row=body.firstElementChild.cloneNode(true);
+          row.querySelector('.Item_enhancementLevel__fixture').textContent='+'+(index+1);
+          return row;
+        }));
+        await wait(420);
+        const cells=[...body.querySelectorAll('[data-mooncake-summary-hourly-cell]')];
+        expect(cells.length===40 && cells.every(cell=>typeof cell._mooncakeTooltipHtml==='function'),'首次显示有缺失');
+        const before=calls,warmed=prewarms,finish=watchTable(),tooltip=cells[1]._mooncakeTooltipHtml;
+        await refresh(240);
+        expect(calls===before && prewarms===warmed && finish()===0,'同价仍修改表格或预热');
+        const changed=watchTable();
+        body.querySelector('.MarketplacePanel_price__fixture').firstChild.nodeValue='200M';
+        await wait(240);
+        expect(calls===before+1 && changed()<=2 && cells.every(cell=>cell.isConnected),'单格改价导致其他格重算或重绘');
+        expect(cells[0]._mooncakeTooltipHtml()==='/items/equipment_a|1|200000000' && cells[1]._mooncakeTooltipHtml===tooltip,'买卖悬浮提示错误');
+      });
+      await check('复用行变更等级、白板买卖和无报价恢复',async()=>{
+        mount();await wait(180);complete();
+        const row=table().querySelector('tbody tr'),level=row.querySelector('.Item_enhancementLevel__fixture');
+        const price=row.querySelector('.MarketplacePanel_price__fixture'),before=calls,zeroBefore=zeroCalls;
+        level.firstChild.nodeValue='+0';await wait(100);complete();
+        expect(calls===before && zeroCalls===zeroBefore+2,'白板计算错误');
+        expect(row.cells[2]._mooncakeTooltipHtml()==='sell 122500000' && row.cells[4]._mooncakeTooltipHtml()==='buy 140000000','白板买卖错位');
+        await refresh();expect(zeroCalls===zeroBefore+2,'白板被重复计算');
+        level.firstChild.nodeValue='+12';price.firstChild.nodeValue='-';await wait(130);complete();
+        expect(row.cells[2].textContent==='-' && !row.cells[2]._mooncakeTooltipHtml,'无报价仍保留上次结果');
+        expect(row.cells[4]._mooncakeTooltipHtml()==='/items/equipment_a|12|140000000','切换等级提示过期');
+        price.firstChild.nodeValue='160M';await wait(130);complete();
+        expect(row.cells[2]._mooncakeTooltipHtml()==='/items/equipment_a|12|160000000','恢复报价时没有重算');
+      });
+      await check('角色、配装、路线、标准工时、颜色和行情来源改变后重算',async()=>{
+        mount();await wait(180);complete();
+        for(const update of [()=>mooncakeCharacterCalcSignature+='2',()=>player={level:99},()=>profile='virtual',
+          ()=>objective='profit',()=>standard+=1e6,()=>mooncakeHourlyWageColorProfileRevision++,()=>marketRoot={},()=>mooncakeResetMarketPricingDependencies()]){
+          const before=calls;update();await refresh();complete();
+          expect(calls===before+6,'未按全部条件更新 '+String(update));
+        }
+      });
+      await check('复制或移位的列按原生报价校正，补回悬浮提示',async()=>{
+        mount();await wait(180);complete();
+        const row=table().querySelector('tbody tr'),sell=row.cells[2],buy=row.cells[4];
+        row.append(sell);row.append(sell.cloneNode(true));buy.replaceWith(buy.cloneNode(true));
+        table().querySelector('thead tr').append(table().querySelector('thead .sell-hourly-wage-header').cloneNode(true));
+        await refresh();complete();
+        expect(row.cells[2]===sell && row.cells[4]._mooncakeTooltipHtml()==='/items/equipment_a|7|140000000','列顺序或复制后的悬浮提示丢失');
+      });
+      await check('报价有效但暂不可计算时允许重试',async()=>{
+        missingPrice=122.5e6;mount();await wait(180);missingPrice=0;complete();
+        expect(table().querySelector('.sell-hourly-wage-cell').textContent==='-','缺失输入未降级');
+        const before=calls;await refresh();complete();
+        expect(calls===before+1 && table().querySelector('.sell-hourly-wage-cell').textContent==='17.60M/h','无效结果被缓存');
+      });
+      await check('宽窄屏往返，窄屏无变化时不移动节点',async()=>{
+        mount();await wait(180);complete();compact=true;await refresh();
+        const metrics=[...table().querySelectorAll('.mooncake-market-inline-hourly-wage')];
+        expect(metrics.length===6 && !table().querySelector('[data-mooncake-summary-hourly-cell]'),'窄屏残留桌面列');
+        const before=calls,warmed=prewarms,finish=watchTable();await refresh();
+        expect(calls===before && prewarms===warmed && finish()===0,'窄屏无变化仍移动单元格或预热');
+        table().querySelector('.MarketplacePanel_price__fixture').firstChild.nodeValue='200M';await wait(140);
+        expect(calls===before+1 && metrics[0]._mooncakeTooltipHtml()==='/items/equipment_a|7|200000000','窄屏单格重算错误');
+        compact=false;await refresh();complete();
+        expect(!table().querySelector('.mooncake-market-inline-hourly-wage'),'桌面残留窄屏工时');
+      });
+    }
     async function run(){const checks=[];async function check(name,body){await clear();try{await body();checks.push('PASS '+name)}catch(error){checks.push('FAIL '+name+'：'+error.message)}result.textContent=checks.join('\n')}
+      await checkSummaryReuse(check);
       await check('已有表格初始化；没有顶部预览也显示工时',async()=>{mount();hookEnhancementDetailTable();await wait(180);complete()});
       await check('整块市场页面异步插入',async()=>{mount();await wait(180);complete()});
       await check('隐藏旧表格不能挡住当前表格',async()=>{const hidden=panel('equipment_b');hidden.id='hidden';stage.append(hidden);mount();await wait(180);complete();expect(!hidden.querySelector('[data-mooncake-summary-hourly-cell]'),'修改了隐藏表格')});
