@@ -8332,6 +8332,12 @@
             ? (isZH ? '强化材料成本' : 'Enhancement material cost')
             : (isZH ? '材料成本' : 'Material cost');
         const tooltipMarketData = options.marketData || getMarketData();
+        // Show the exact source selected with this quote. Re-reading the
+        // order book here could mix a later price with the displayed total.
+        const protectionUnitLine = !isMirrorRoute && metrics.protectionItemHrid &&
+            metrics.expectedProtects > 0 && metrics.minProtectCost > 0
+            ? `<span class="tt-label">${isZH ? '保护单价' : 'Protection unit'}:</span> <span class="tt-value">${mooncakeEscapeHtml(getItemName(metrics.protectionItemHrid))} · ${formatMoney(metrics.minProtectCost)}</span>\n`
+            : '';
         const charmCraftingTooltipLines = !isMirrorRoute && options.itemHrid
             ? mooncakeBuildCharmCraftingTooltipLines(options.itemHrid, tooltipMarketData)
             : '';
@@ -8382,7 +8388,8 @@
                     + (isRefinementCarryoverRoute
                         ? `<span class="tt-label">${isZH ? '精炼费用' : 'Refinement cost'}:</span> <span class="tt-value">${formatMoney(refinementRouteCost)}</span>\n`
                         : '')
-                     + `<span class="tt-label">${isZH ? '保护成本/数量' : 'Protect cost/count'}:</span> <span class="tt-value">${formatMoney(metrics.protectCost)} / ${mooncakeFormatExpectedProtectQuantity(metrics.expectedProtects)}</span>\n`)
+                    + protectionUnitLine
+                    + `<span class="tt-label">${isZH ? '保护成本/数量' : 'Protect cost/count'}:</span> <span class="tt-value">${formatMoney(metrics.protectCost)} / ${mooncakeFormatExpectedProtectQuantity(metrics.expectedProtects)}</span>\n`)
             + `<span class="tt-label">总成本:</span> <span class="tt-value">${formatMoney(metrics.totalCost)}</span>\n`
             + mooncakeBuildEnhancementSpendPerHourTooltipLine(metrics)
             + `<span class="tt-label">工时费/h:</span> <span ${hourlyWageValueAttrs}>${mooncakeFormatHourlyWage(hourlyCost)}${tradeOffSuffix}</span>\n`
@@ -8937,13 +8944,14 @@
         return marketData.marketData[itemHRID]?.['0'] || null;
     }
 
-    // This is deliberately strict: a charm upgrade compares its own crafting
-    // cost with the current sell price, never a buy order.
+    // A buy order is not a purchasable unit. Keep a missing ask missing,
+    // including when a competing source (e.g. crafting) can supply the item.
     function mooncakeGetMarketAskPrice(itemHRID, marketData) {
         if (itemHRID === '/items/coin' || itemHRID === '/items/coins') return 1;
         if (!itemHRID || typeof itemHRID !== 'string') return 0;
         if (mooncakeIsTraineeCharm(itemHRID)) return 250000;
-        return mooncakeGetPositivePrice(mooncakeGetMarketPriceObject(itemHRID, marketData)?.a);
+        const ask = mooncakeGetMarketPriceObject(itemHRID, marketData)?.a;
+        return typeof ask === 'number' || typeof ask === 'string' ? mooncakeGetPositivePrice(ask) : 0;
     }
 
     function mooncakeGetMarketBidPrice(itemHRID, marketData) {
@@ -10776,6 +10784,19 @@
         return protectHrids;
     }
 
+    // Read even the losing and currently unquoted candidates so that a new
+    // listing or withdrawal invalidates every dependent route. Only the
+    // separate bargain calculator supplies its own bid/history resolver.
+    function mooncakeGetProtectionQuotes(itemHrid, marketData, resolvePrice = mooncakeGetMarketAskPrice) {
+        const rows = [];
+        for (const hrid of new Set(getProtectionItems(itemHrid) || [])) {
+            if (!hrid || hrid === '/items/philosophers_mirror') continue;
+            const price = Number(resolvePrice(hrid, marketData));
+            rows.push({ hrid, price: Number.isFinite(price) && price > 0 ? price : 0 });
+        }
+        return rows.sort((a, b) => a.price === b.price ? 0 : (a.price || Infinity) - (b.price || Infinity));
+    }
+
     // ======================
     // 数据获取和管理
     // ======================
@@ -12142,6 +12163,7 @@
         const actualProtectCount = typeof protectionInference === 'number'
             ? protectionInference
             : Math.max(0, protectionInference.inferredCount);
+        if ((actualProtectCount > 0 || expectedProtectCount > 0) && !(bestStrategy.minProtectCost > 0)) return null;
         const actualProtectCost = bestStrategy.minProtectCost * actualProtectCount;
         const actualTotalCost = originalCost + actualMaterialCost + actualProtectCost;
 
@@ -12231,7 +12253,7 @@
                 { completedCount, multiMode: currentMultiMode }
             );
             if (!data) {
-                alert('无法计算强化策略');
+                alert(isZH ? '无法估算强化成本，请检查白板、强化材料及保护物品的报价。' : 'Cannot value this route. Check base, material and protection quotes.');
                 return;
             }
             if (currentMultiMode && !data.protectionInferenceValid) {
@@ -14544,7 +14566,14 @@
     // 找到最佳保护等级
     function findBestProtectLevel(itemHrid, targetLevel, marketData, targetPrice, options = {}) {
         const salePrice = targetPrice || marketData?.marketData?.[itemHrid]?.[targetLevel]?.a || 0;
-        const select = routes => mooncakeSelectTraditionalRouteByObjective(routes, options?.objective, salePrice > 0, options);
+        const select = ({ routes, plans }) => {
+            const best = mooncakeSelectTraditionalRouteByObjective(routes, options?.objective, salePrice > 0, options);
+            if (!best) return null;
+            // A second price lookup can mistake an equal bid for the chosen
+            // item. Preserve its identity from the exact plan being quoted.
+            const plan = plans.find(entry => entry.protectAt === best.protectAt);
+            return { ...best, protectionItemHrid: plan?.protectionItemHrid || null };
+        };
         if (options?.quote?.traditional) return select(options.quote.traditional);
         const candidates = mooncakeBuildGenericEnhancementRouteCandidates(itemHrid, targetLevel, marketData, true, options?.quote?.characterKey);
         if (!candidates) return null;
@@ -14565,8 +14594,9 @@
             exp: route.exp,
             expPerHour: route.expPerHour
         }));
-        if (options?.quote) options.quote.traditional = routes;
-        return select(routes);
+        const traditional = { routes, plans: candidates.traditionalRoutes };
+        if (options?.quote) options.quote.traditional = traditional;
+        return select(traditional);
     }
 
     // 贤者之镜是确定性的合成路线，不属于普通强化的失败/保护马尔可夫过程。
@@ -14686,7 +14716,7 @@
         for (const input of recipe.inputs) {
             const count = Number(input?.count);
             if (!input?.itemHrid || !(count > 0)) return 0;
-            let unitPrice = getMarketPrice(input.itemHrid, marketData);
+            let unitPrice = mooncakeGetMarketAskPrice(input.itemHrid, marketData);
             if (!(unitPrice > 0)) {
                 unitPrice = mooncakeGetArtisanCraftingCost(input.itemHrid, marketData, nextProcessed);
             }
@@ -14781,7 +14811,6 @@
         const enhancementCosts = getEnhancementCosts(itemHrid);
         if (!Array.isArray(enhancementCosts)) return null;
         const resolveMaterialPrice = options.resolveMaterialPrice;
-        const resolveProtectionPrice = options.resolveProtectionPrice || resolveMaterialPrice;
         const resolveBaseItemPrice = options.resolveBaseItemPrice;
         if (typeof resolveMaterialPrice !== 'function' || typeof resolveBaseItemPrice !== 'function') return null;
 
@@ -14789,24 +14818,17 @@
         for (const cost of enhancementCosts) {
             const count = Number(cost?.count);
             const unitPrice = Number(resolveMaterialPrice(cost?.itemHrid, marketData));
-            if (!cost?.itemHrid || !(count >= 0) || !(unitPrice > 0)) return null;
+            if (!cost?.itemHrid || !Number.isFinite(count) || count < 0 || !Number.isFinite(unitPrice) || !(unitPrice > 0)) return null;
             perActionCost += unitPrice * count;
         }
 
-        let minProtectCost = Infinity;
-        let protectionItemHrid = null;
-        for (const protectHrid of [...new Set(getProtectionItems(itemHrid) || [])]) {
-            const unitPrice = Number(resolveProtectionPrice(protectHrid, marketData));
-            if (unitPrice > 0 && unitPrice < minProtectCost) {
-                minProtectCost = unitPrice;
-                protectionItemHrid = protectHrid;
-            }
-        }
-        if (!Number.isFinite(minProtectCost)) minProtectCost = 0;
+        const [cheapest] = mooncakeGetProtectionQuotes(itemHrid, marketData, options.resolveProtectionPrice);
+        const minProtectCost = cheapest?.price || 0;
+        const protectionItemHrid = minProtectCost ? cheapest.hrid : null;
 
         const baseResolution = resolveBaseItemPrice(itemHrid, marketData);
         const baseItemPrice = Number(baseResolution?.price ?? baseResolution);
-        if (!(baseItemPrice > 0)) return null;
+        if (!Number.isFinite(baseItemPrice) || !(baseItemPrice > 0)) return null;
         const playerParams = getPlayerEnhanceParams();
         const itemLevel = getBaseItemLevel(itemHrid);
         return {
@@ -14825,15 +14847,17 @@
     }
 
     function mooncakeResolveGenericMaterialPrice(materialHrid, marketData) {
-        let price = getMarketPrice(materialHrid, marketData);
-        if (!(price > 0)) price = getCraftingCost(materialHrid, marketData);
-        return price;
+        // Ordinary enhancement inputs may be crafted if absent from the sell
+        // book. Apply the same rule to nested ingredients, without changing
+        // the user's independent ready-made and base crafting preferences.
+        return mooncakeGetMarketAskPrice(materialHrid, marketData) ||
+            getCraftingCost(materialHrid, marketData, new Set(),
+                mooncakeCreateBaseItemCostCraftingContext({ material: ['ask'], product: 'ask' }));
     }
 
     function mooncakeBuildGenericEnhancementCostContext(itemHrid, marketData) {
         return mooncakeBuildEnhancementCostContext(itemHrid, marketData, {
             resolveMaterialPrice: mooncakeResolveGenericMaterialPrice,
-            resolveProtectionPrice: (protectHrid, sourceMarketData) => getMarketPrice(protectHrid, sourceMarketData),
             resolveBaseItemPrice: mooncakeResolveGenericBaseItemPrice
         });
     }
@@ -15228,8 +15252,7 @@
             routeType: 'traditional',
             routeSelectionPolicy: best.routeSelectionPolicy || null,
             protectAt: best.protectAt,
-            protectionItemHrid: best.expectedProtects > 1e-9 ? (getProtectionItems(itemHrid) || [])
-                .find(hrid => Number(getMarketPrice(hrid, marketData)) === Number(best.minProtectCost)) || null : null,
+            protectionItemHrid: best.protectionItemHrid,
             expectedActions: best.expectedActions,
             expectedProtects: best.expectedProtects,
             traditionalActions: best.expectedActions,
@@ -16592,7 +16615,8 @@
         // 重新计算使用用户选择的保护等级的期望值
         const sim = Enhancelate(itemHrid, targetLevel, protectAt, null, startLevel);
         const expectedMaterialCost = bestStrategy.perActionCost * sim.actions;
-        const expectedProtectCost = bestStrategy.minProtectCost * mooncakeProtectionConsumption(sim.protectCount, bestStrategy.protectionItemHrid);
+        const expectedProtectCount = mooncakeProtectionConsumption(sim.protectCount, bestStrategy.protectionItemHrid);
+        const expectedProtectCost = bestStrategy.minProtectCost * expectedProtectCount;
         const expectedTotalCost = expectedMaterialCost + expectedProtectCost;
 
         // 计算实际消耗
@@ -16612,6 +16636,8 @@
         const actualProtectCount = typeof actualProtectionInference === 'number'
             ? actualProtectionInference
             : Math.max(0, actualProtectionInference.inferredCount);
+        const missingProtection = (actualProtectCount > 0 || expectedProtectCount > 0) && !(bestStrategy.minProtectCost > 0);
+        const missingProtectionLabel = isZH ? '保护物品缺卖价，暂无法估算' : 'No protection ask available';
         const actualProtectCost = bestStrategy.minProtectCost * actualProtectCount;
         const actualTotalCost = actualMaterialCost + actualProtectCost;
 
@@ -16711,7 +16737,7 @@
             `;
 
             titleInfo.innerHTML = `
-                ${isSuperEnhance ? superHtml : normalHtml}
+                ${missingProtection ? missingProtectionLabel : (isSuperEnhance ? superHtml : normalHtml)}
                 <button class="enhancement-toggle-settings" style="margin-left: 8px; background: rgba(100,100,100,0.5); border: 1px solid #666; border-radius: 4px; color: #ccc; cursor: pointer; padding: 1px 6px; font-size: 12px; width: 20px; height: 20px; display: inline-flex; align-items: center; justify-content: center; vertical-align: middle;">⚙</button>
                 <button class="enhancement-add-to-merge" style="margin-left: 4px; background: rgba(100,100,100,0.5); border: 1px solid #666; border-radius: 4px; color: #ccc; cursor: pointer; padding: 1px 6px; font-size: 12px; width: 20px; height: 20px; display: inline-flex; align-items: center; justify-content: center; vertical-align: middle;">+</button>
             `;
@@ -16842,7 +16868,7 @@
                     ${t.treatAsSuccess}
                 </label>
                 <span style="margin-left: 8px; font-size: 11px; color: #888;">
-                    ${t.expected}: ${formatNumber(expectedTotalCost)}
+                    ${t.expected}: ${missingProtection ? missingProtectionLabel : formatNumber(expectedTotalCost)}
                 </span>
             </div>
         `;
@@ -30164,7 +30190,7 @@
         for (const protectHrid of candidates) {
             if (seen.has(protectHrid) || !mooncakeGetItemDetailOfHrid(protectHrid)) continue;
             seen.add(protectHrid);
-            const price = getMarketPrice(protectHrid, marketData);
+            const price = mooncakeGetMarketAskPrice(protectHrid, marketData);
             items.push({
                 hrid: protectHrid,
                 price: price > 0 ? price : Infinity
@@ -32810,32 +32836,18 @@
 
     function mooncakeGetNearLowestAskProtectionCandidates(itemHrid, sourceMarketData = null) {
         if (!itemHrid) return [];
-        const protectionItems = [...new Set((getProtectionItems(itemHrid) || []).filter(Boolean))];
-        if (!protectionItems.length) return [];
-
         const marketData = sourceMarketData || getMarketData();
-        const candidates = protectionItems
-            .map((hrid, index) => ({
-                hrid,
-                index,
-                ask: mooncakeGetMarketAskPrice(hrid, marketData),
-                bid: mooncakeGetMarketBidPrice(hrid, marketData)
-            }))
-            // The shortcut is for buying materials, so a buy order must not
-            // make an unavailable material appear cheaper than a sell order.
-            .filter(candidate => candidate.ask > 0);
-
-        if (!candidates.length) return [];
-        const lowestAsk = Math.min(...candidates.map(candidate => candidate.ask));
+        const candidates = mooncakeGetProtectionQuotes(itemHrid, marketData);
+        const lowestAsk = candidates[0]?.price;
+        if (!lowestAsk) return [];
         const upperAsk = lowestAsk * (1 + MOONCAKE_ENH_PROTECTION_NEAR_ASK_RATIO);
         return candidates
-            .filter(candidate => candidate.ask <= upperAsk + 1e-8)
-            .map(candidate => ({
-                ...candidate,
-                priceDeltaRatio: lowestAsk > 0 ? (candidate.ask - lowestAsk) / lowestAsk : 0
-            }))
-            .sort((left, right) => left.ask - right.ask || left.index - right.index)
-            .slice(0, MOONCAKE_ENH_PROTECTION_NEAR_ASK_LIMIT);
+            .filter(candidate => candidate.price > 0 && candidate.price <= upperAsk + 1e-8)
+            .slice(0, MOONCAKE_ENH_PROTECTION_NEAR_ASK_LIMIT)
+            .map(({ hrid, price }) => ({
+                hrid, ask: price, bid: mooncakeGetMarketBidPrice(hrid, marketData),
+                priceDeltaRatio: (price - lowestAsk) / lowestAsk
+            }));
     }
 
     function mooncakeFormatEnhanceProtectionOrderPrice(value) {
@@ -39662,26 +39674,11 @@
                     // 获取价格信息
                     const marketData = getMarketData();
                     const enhancementCosts = getEnhancementCosts(itemHrid);
-                    const protectionItems = getProtectionItems(itemHrid);
+                    const protectionQuotes = mooncakeGetProtectionQuotes(itemHrid, marketData);
                     const recipe = getCraftingRecipe(itemHrid);
                     const formatCostQuote = (value, formatter = formatNumberWithStyle) => Number(value) > 0
                         ? formatter(value)
                         : (isZH ? '缺价' : 'No quote');
-
-                    // 计算最低保护价格
-                    let minProtectCost = Infinity;
-                    let minProtectHrid = null;
-                    for (const protectHrid of protectionItems) {
-                        const price = getMarketPrice(protectHrid, marketData);
-                        if (price > 0 && price < minProtectCost) {
-                            minProtectCost = price;
-                            minProtectHrid = protectHrid;
-                        }
-                    }
-                    if (minProtectCost === Infinity) {
-                        minProtectCost = 0;
-                        minProtectHrid = null;
-                    }
 
                     // 获取材料成本数据
                     let materialCostsRows = '';
@@ -39701,30 +39698,17 @@
                     }
 
                     // 获取保护成本数据
-                    let protectionCostsRows = '';
-                    if (protectionItems && protectionItems.length > 0) {
-                        // 排序保护材料：将最低保护材料放在最上面
-                        const sortedProtectionItems = [...protectionItems].sort((a, b) => {
-                            const isAmin = a === minProtectHrid && getMarketPrice(a, marketData) > 0;
-                            const isBMin = b === minProtectHrid && getMarketPrice(b, marketData) > 0;
-                            if (isAmin && !isBMin) return -1;
-                            if (!isAmin && isBMin) return 1;
-                            return 0;
-                        });
-
-                        protectionCostsRows = sortedProtectionItems.map((protectHrid, index) => {
-                            const itemName = getItemName(protectHrid);
-                            const price = getMarketPrice(protectHrid, marketData);
-                            const hasPrice = Number(price) > 0;
-                            const isMinProtect = protectHrid === minProtectHrid && hasPrice;
-                            return `
-                                <div style="display: grid; grid-template-columns: 1fr 80px; gap: 8px; padding: 6px 0; ${index < sortedProtectionItems.length - 1 ? 'border-bottom: 1px solid rgba(255,255,255,0.05);' : ''} ${isMinProtect ? 'background: rgba(52, 211, 153, 0.15); margin: 0 -8px; padding-left: 8px; padding-right: 8px; border-radius: 4px;' : ''}">
-                                    <span style="color: ${isMinProtect ? 'var(--color-space-200)' : 'var(--color-disabled)'}; font-size: 12px; text-align: left; font-weight: ${isMinProtect ? 'bold' : 'normal'};">${itemName}</span>
-                                    <span style="color: ${isMinProtect ? '#34d399' : (hasPrice ? 'var(--color-space-200)' : '#f87171')}; font-size: 12px; text-align: right; font-weight: bold;">${formatCostQuote(price)}</span>
-                                </div>
-                            `;
-                        }).join('');
-                    }
+                    const protectionCostsRows = protectionQuotes.map(({ hrid: protectHrid, price }, index) => {
+                        const itemName = getItemName(protectHrid);
+                        const hasPrice = price > 0;
+                        const isMinProtect = index === 0 && hasPrice;
+                        return `
+                            <div style="display: grid; grid-template-columns: 1fr 80px; gap: 8px; padding: 6px 0; ${index < protectionQuotes.length - 1 ? 'border-bottom: 1px solid rgba(255,255,255,0.05);' : ''} ${isMinProtect ? 'background: rgba(52, 211, 153, 0.15); margin: 0 -8px; padding-left: 8px; padding-right: 8px; border-radius: 4px;' : ''}">
+                                <span style="color: ${isMinProtect ? 'var(--color-space-200)' : 'var(--color-disabled)'}; font-size: 12px; text-align: left; font-weight: ${isMinProtect ? 'bold' : 'normal'};">${itemName}</span>
+                                <span style="color: ${isMinProtect ? '#34d399' : (hasPrice ? 'var(--color-space-200)' : '#f87171')}; font-size: 12px; text-align: right; font-weight: bold;">${hasPrice ? formatCostQuote(price) : (isZH ? '无卖价' : 'No ask')}</span>
+                            </div>
+                        `;
+                    }).join('');
 
                     // Reuse the same source decision as enhancement routes so the
                     // displayed source cannot disagree with the cost being used.

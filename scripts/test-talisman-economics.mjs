@@ -166,7 +166,7 @@ if (metadata.skillDetailMap) {
     near(c.getPlayerEnhanceParams().glove_bonus,23.328);
 }
 
-load(m, ['mooncakeProtectionConsumption','mooncakeBuildEnhancementCostContext','mooncakeBuildTraditionalUnitPlans','mooncakeGetEnhanceExpectedUse']);
+load(m, ['mooncakeProtectionConsumption','mooncakeGetProtectionQuotes','mooncakeBuildEnhancementCostContext','mooncakeBuildTraditionalUnitPlans','mooncakeGetEnhanceExpectedUse']);
 m.player = live;
 m.getBaseItemLevel = () => 95;
 const protection = '/items/chaotic_chain';
