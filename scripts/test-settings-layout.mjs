@@ -121,6 +121,7 @@ function selectRow(title, description, options) {
     options.forEach(text => select.add(new Option(text, text)));
     return mooncakeCreateEnhancementSettingsSelectRow(title, description, select);
 }
+const mooncakeGetConservationMode = () => 'full', mooncakeSetConservationMode = () => {}, mooncakePreviewConservationEffect = () => {};
 page.append(mooncakeCreateSettingsTransferSection());
 const market = section('market', '市场显示', '行情、工时与导航。');
 market.append(
@@ -160,7 +161,7 @@ const enhance = section('enhance', '强化', '方案、计算与界面辅助。'
     ['buff', toggle('buff', '强化buff', '计入实时强化速度。')],
     ['reminder', toggle('reminder', '强化等级提醒', '低于阈值时放大停止按钮。')],
     ['reminder-level', inputRow('提醒等级', '达到该等级时提醒。', '10')],
-    ['conservation', toggle('conservation-effect', '节用特效', '省下保护物品或催化剂时，行动条闪光提示。', '预览')]
+    ['conservation', mooncakeCreateConservationSettingsRow()]
 ].forEach(([key, row]) => { row.setAttribute('data-mooncake-settings-enhance-row', key); enhance.append(row); });
 const baseCost = mooncakeCreateBaseItemCostPricePolicyControl();
 baseCost.setAttribute('data-mooncake-settings-enhance-row', 'base-cost');

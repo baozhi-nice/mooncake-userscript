@@ -136,6 +136,7 @@ assert.equal(collect({sourceQueue:{equipment:[],protection:[],materials:[]}},ful
     const pending = new Map();
     const c = vm.createContext({
         Date: { now: () => now },
+        window: { addEventListener() {} },
         setTimeout(fn, ms) { pending.set(++timerId, { fn, at: now + ms }); return timerId; },
         clearTimeout(id) { pending.delete(id); },
         getEnhancementCosts: () => [{ itemHrid: cloth.itemHrid }],

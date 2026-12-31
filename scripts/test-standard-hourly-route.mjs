@@ -136,3 +136,59 @@ sandbox.mooncakeSelectEnhancementRoute(withMirror, 4e9, 'minCost');
 assert.deepEqual(mirrorModes, [['minCost', undefined]], 'minimum cost should not also build maximum-hourly mirror plans');
 
 console.log('Standard hourly route checks passed.');
+
+// Exercise the actual market and listing tooltip builders at two prices.
+const view = vm.createContext({
+    isZH: true, MOONCAKE_MARKET_SELL_TAX_RATE: .04, MOONCAKE_MARKET_SELL_TAX_PERCENT: 4,
+    getItemName: () => '星空锅铲', mooncakeBuildCharmCraftingTooltipLines: () => '',
+    mooncakeBuildRefinementComparison: () => null
+});
+vm.runInContext(source.slice(source.indexOf('    const MOONCAKE_MARKET_BIN_GAP_UNIT_TIERS'),
+    source.indexOf('    function mooncakeSnapMarketPrice(')) + [
+    'mooncakeGetMarketSellTaxRate', 'mooncakeGetMarketNetSaleUnitPrice', 'formatMoney',
+    'mooncakeGetHourlyWageDisplayParts', 'mooncakeFormatHourlyWage', 'mooncakeFormatSignedHourlyWage',
+    'getProfitPerItem', 'buildProfitPerItemTooltipLine', 'mooncakeFormatSignedMoney',
+    'mooncakeNormalizeEnhancementRouteCostBreakdown', 'mooncakeBuildEnhancementRouteObjectiveEntry',
+    'mooncakeGetEnhancementRouteLabel', 'mooncakeFormatStandardHourlyRoute', 'mooncakeFormatExpectedProtectQuantity',
+    'mooncakeGetEnhancementSpendPerHourBreakdown', 'mooncakeBuildEnhancementSpendPerHourTooltipLine',
+    'mooncakeBuildObjectiveRouteTooltipEntry', 'mooncakeBuildObjectiveRouteTooltipSection',
+    'mooncakeGetObjectiveRouteProtectSuffix', 'buildTooltipHtml', 'mooncakeGetOrderModalKindLabel',
+    'mooncakeGetOrderModalEconomicsColor', 'mooncakeBuildOrderModalEconomicsTooltip'
+].map(extractFunction).join('\n'), view);
+const pairAt = price => {
+    const entry = (protectAt, expectedProtects, totalCost, totalTimeHours, spend) =>
+        view.mooncakeBuildEnhancementRouteObjectiveEntry({
+            routeType: 'traditional', protectAt, expectedProtects, totalCost, totalTimeHours,
+            materialCost: spend * totalTimeHours - 10.32e6 * expectedProtects, protectCost: 10.32e6 * expectedProtects
+        }, price);
+    return { hasAlternative: true, selected: entry(7, 11.8, 853.214e6, 106.786 / 44.62, 152.20e6),
+        alternate: entry(6, 23.6, 877.649e6, 82.351 / 57.50, 271.37e6) };
+};
+const item = '/items/stellar_spatula', market = pairAt(1e9), listing = pairAt(960e6);
+const bookHtml = view.buildTooltipHtml(10, { ...market.selected, routePair: market }, 1e9,
+    { itemHrid: item, marketData: {}, includeRiskComparison: true, evaluation: {combinedColor: '#7DFFB3'} });
+const listingHtml = view.mooncakeBuildOrderModalEconomicsTooltip(item, 10, 'sell-listing', 960e6,
+    { ...listing.selected, route: listing.selected, netPrice: 921.6e6 }, 'after-tax', '（7保）', listing);
+for (const [html, risks, wages] of [
+    [bookHtml, ['3.41', '4.72'], ['44.62M/h · +106.786M', '57.50M/h · +82.351M']],
+    [listingHtml, ['5.33', '8.84'], ['28.57M/h · +68.386M', '30.69M/h · +43.951M']]
+]) {
+    const text = html.replace(/<[^>]*>/g, '');
+    assert(text.includes('当前选择：+7保（预计 11.8 个）') && text.includes('另一方案：+6保（预计 23.6 个）'));
+    assert(!text.includes('未采用') && wages.every(w => text.includes(w)));
+    assert.equal(text.match(/强化消耗\/h:/g)?.length, 1);
+    assert.deepEqual([...text.matchAll(/强化消耗\/h\/风险: (.+)/g)].map(m => m[1]),
+        ['152.20M · ' + risks[0], '271.37M · ' + risks[1]]);
+    assert.deepEqual([...html.matchAll(/<strong>(.*?)<\/strong>/g)].map(m => m[1]), risks);
+}
+assert.equal(view.mooncakeBuildObjectiveRouteTooltipSection({hasAlternative:false}), '');
+const risk = (hourlyWage, hours = 1) => view.mooncakeBuildObjectiveRouteTooltipEntry({
+    hourlyWage, totalTimeHours: hours, materialCost: 2e6, protectCost: 1e6, mirrorCost: 1e6, baseItemCost: 50e6
+}, 'selected').match(/<strong>(.*?)<\/strong>/)[1];
+for (const wage of [null, undefined, 0, Infinity, NaN]) assert.equal(risk(wage), '—');
+assert.equal(risk(2e6, 0), '—');
+assert.equal(risk(-2e6), '-2.00');
+assert.equal(risk(1004000), '3.98', 'do not divide rounded millions');
+view.isZH = false;
+assert.match(view.mooncakeBuildObjectiveRouteTooltipSection(listing), /Enhance spend\/h\/risk/);
+console.log('PASS market and listing route risks, per-route wages, repricing, missing data and raw precision');

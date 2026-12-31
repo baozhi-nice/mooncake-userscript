@@ -554,8 +554,10 @@
     const MOONCAKE_BASE_ITEM_COST_RESOLUTION_CACHE_LIMIT = 128;
     const mooncakeBaseItemCostResolutionCaches = new WeakMap();
 
+    const MOONCAKE_CONSERVATION_MODES = ['bar', 'light', 'full'];
     const DEFAULT_PREFERENCES = {
         preferenceLevels: '',
+        conservationEffectMode: 'full',
         enhancementRouteObjective: 'hourly',
         enhancementStandardHourlyM: 15,
         superEnhanceMinLevel: 5,
@@ -642,6 +644,9 @@
         features: { ...DEFAULT_FEATURES, ...(storedConfig.features || {}) }
     };
     mooncakeRemoveRetiredFeatureFlags(config.features);
+    if (!MOONCAKE_CONSERVATION_MODES.includes(config.preferences.conservationEffectMode)) {
+        config.preferences.conservationEffectMode = DEFAULT_PREFERENCES.conservationEffectMode;
+    }
     // The 2.0.002 mode switch is obsolete. Keep its saved item/level pairs.
     delete config.preferences.recentMarketPinMode;
 
@@ -8187,25 +8192,28 @@
         };
     }
 
-    function mooncakeFormatEnhancementSpendPerHour(route) {
-        const spend = mooncakeGetEnhancementSpendPerHourBreakdown(route);
-        if (!spend) return '-';
-        return mooncakeFormatHourlyWage(spend.total);
+    function mooncakeBuildEnhancementSpendPerHourTooltipLine(route, hourlyWage) {
+        const spend = mooncakeGetEnhancementSpendPerHourBreakdown(route)?.total;
+        let label = isZH ? '强化消耗/h' : 'Enhance spend/h';
+        let value = mooncakeFormatHourlyWage(spend);
+        // Only the comparison passes a wage. Divide before rounding either amount for display.
+        if (hourlyWage !== undefined) {
+            const risk = Number.isFinite(hourlyWage) && hourlyWage !== 0 ? spend / hourlyWage : NaN;
+            label += isZH ? '/风险' : '/risk';
+            value += ` · <strong>${Number.isFinite(risk) ? risk.toFixed(2) : '—'}</strong>`;
+        }
+        return `<span class="tt-label">${label}:</span> <span class="tt-value">${value}</span>\n`;
     }
 
-    function mooncakeBuildEnhancementSpendPerHourTooltipLine(route) {
-        return `<span class="tt-label">${isZH ? '强化消耗/h' : 'Enhance spend/h'}:</span> <span class="tt-value">${mooncakeFormatEnhancementSpendPerHour(route)}</span>\n`;
-    }
-
-    function mooncakeBuildObjectiveRouteTooltipEntry(entry, objective, kind, targetLevel = null, objectiveLabelOverride = null, suppressRouteLabel = false) {
+    function mooncakeBuildObjectiveRouteTooltipEntry(entry, kind) {
         if (!entry) return '';
         const route = entry.route || entry;
-        const hourlyWage = Number(entry.hourlyWage);
+        const hourlyWage = Number(entry.hourlyWage ?? NaN);
         const totalCost = Number(entry.totalCost ?? route.totalCost);
         const profit = Number.isFinite(totalCost)
             ? Number(entry.profit ?? (mooncakeGetMarketNetSaleUnitPrice(entry.sellPrice) - totalCost))
             : NaN;
-        const routeLabel = mooncakeGetEnhancementRouteLabel(route);
+        const routeLabel = mooncakeFormatStandardHourlyRoute(route);
         const kindLabel = kind === 'selected'
             ? (isZH ? '当前选择' : 'Selected')
             : (isZH ? '另一方案' : 'Alternative');
@@ -8214,20 +8222,17 @@
             : '-';
         const hourlyText = Number.isFinite(hourlyWage) ? `${mooncakeFormatHourlyWage(hourlyWage)}/h` : '-';
         const accent = kind === 'selected' ? '#FFD166' : '#A8E6CF';
-        const objectiveLabel = objectiveLabelOverride || mooncakeGetEnhancementRouteObjectiveLabel(objective);
-        return `<div style="margin-top:4px;color:${accent};font-weight:bold;">${kindLabel}：${objectiveLabel}${suppressRouteLabel ? '' : ` · ${routeLabel}`}</div>`
+        return `<div style="margin-top:4px;color:${accent};font-weight:bold;">${kindLabel}：${routeLabel}</div>`
             + `<span class="tt-label">${isZH ? '工时/单件利润' : 'Hourly/profit'}:</span> <span class="tt-value">${hourlyText} · ${profitText}</span>\n`
-            + mooncakeBuildEnhancementSpendPerHourTooltipLine(route);
+            + mooncakeBuildEnhancementSpendPerHourTooltipLine(route, hourlyWage);
     }
 
     function mooncakeBuildObjectiveRouteTooltipSection(routePair) {
         if (!routePair?.hasAlternative || !routePair.selected || !routePair.alternate) return '';
-        const labels = mooncakeGetObjectiveRoutePairDisplayLabels(routePair);
-        const isStandardHourlyPair = routePair?.standardHourlyPolicy?.type === 'standard-hourly-equivalent-cost';
         return `\n<div style="border-top:1px solid #444;margin:4px 0;"></div>`
             + `<div style="color:#ccc;font-weight:bold;margin-bottom:2px;">${isZH ? '路线选择' : 'Route selection'}</div>`
-            + mooncakeBuildObjectiveRouteTooltipEntry(routePair.selected, routePair.selectedObjective, 'selected', routePair.targetLevel, labels.selectedObjectiveLabel, isStandardHourlyPair)
-            + mooncakeBuildObjectiveRouteTooltipEntry(routePair.alternate, routePair.alternateObjective, 'alternate', routePair.targetLevel, labels.alternateObjectiveLabel, isStandardHourlyPair);
+            + mooncakeBuildObjectiveRouteTooltipEntry(routePair.selected, 'selected')
+            + mooncakeBuildObjectiveRouteTooltipEntry(routePair.alternate, 'alternate');
     }
 
     function mooncakeGetObjectiveRouteProtectSuffix(routePair, metrics) {
@@ -10836,6 +10841,8 @@
     const MOONCAKE_CHARACTER_SNAPSHOT_KEY = 'Mooncake_characterEnhanceSnapshot_v1';
     const MOONCAKE_CHARACTER_SNAPSHOT_TTL = 12 * 60 * 60 * 1000;
     let mooncakeCharacterId = null;
+    let mooncakeStopConservationEffect = null;
+    let mooncakeConservationFrame = 0;
     let mooncakeCharacterDataSource = 'none';
     let mooncakeCharacterCalcSignature = '';
     let mooncakePlayerEnhanceParamsCacheKey = '';
@@ -11240,6 +11247,8 @@
             mooncakeCharacterId = payload.characterId == null ? null : String(payload.characterId);
             touched = true;
             if (previousCharacterId !== mooncakeCharacterId) {
+                // Static reduced-motion prompts have no animation frame to notice the switch.
+                mooncakeStopConservationEffect?.();
                 calculationTouched = true;
                 mooncakeCharacterIncrementalReady = false;
                 characterSkills = characterItems = characterInventoryItems = characterBuffs = null;
@@ -11970,7 +11979,8 @@
             return;
         }
 
-        const selectedItems = getSelectedEntries().map(e => e.data);
+        const selection = getSelectedEntries();
+        const selectedItems = selection.map(e => e.data);
 
         if (selectedItems.length === 0) {
             alert('请先选择要合并计算的强化记录');
@@ -11989,10 +11999,13 @@
             }
         }
 
-        const isCurrent = () => generation === mooncakeMergedCalculationGeneration &&
-            getSelectedEntries().length === selectedItems.length &&
-            getSelectedEntries().every((entry, index) => entry.data === selectedItems[index]);
+        const isCurrent = () => {
+            const active = getSelectedEntries();
+            return generation === mooncakeMergedCalculationGeneration && active.length === selection.length &&
+                active.every((entry, index) => entry.data === selectedItems[index]);
+        };
         const warmLevel = Math.min(20, Math.max(1, ...getGlobalPreferenceLevels(),
+            ...selectedItems.map(item => item.config.targetLevel),
             ...selectedItems.flatMap(item => Object.keys(item.parsedData.drops).map(level => Number(level) + 1))));
         if (!await mooncakeWaitForEnhancementRoutePrewarm(firstItemHrid, warmLevel, {
             startLevels: selectedItems.map(item => item.parsedData.startLevel), isCurrent
@@ -12003,237 +12016,140 @@
         // 合并等级数量
         const mergedDrops = {};
         let totalEnhanceCount = 0;
-        let maxStartLevel = 0;
-        let minStartLevel = Infinity;
-        let totalDuration = 0;
-        const startLevels = new Set();
 
         for (const item of selectedItems) {
-            const { drops, enhanceCount, startLevel, duration } = item.parsedData;
+            const { drops, enhanceCount } = item.parsedData;
             totalEnhanceCount += enhanceCount;
-            maxStartLevel = Math.max(maxStartLevel, startLevel);
-            minStartLevel = Math.min(minStartLevel, startLevel);
-            totalDuration += duration || 0;
-            startLevels.add(startLevel);
 
             for (const [level, count] of Object.entries(drops)) {
                 mergedDrops[level] = (mergedDrops[level] || 0) + count;
             }
         }
 
-        // 创建合并后的解析数据
-        const mergedParsedData = {
-            itemName: firstItemName,
-            itemHrid: firstItemHrid,
-            enhanceCount: totalEnhanceCount,
-            startLevel: maxStartLevel,
-            duration: totalDuration,
-            drops: mergedDrops
-        };
-
-        const observedLevels = Object.keys(mergedDrops)
-            .map(Number)
-            .filter(level => Number.isFinite(level) && (mergedDrops[level] || 0) > 0);
-        const highestObservedLevel = observedLevels.length ? Math.max(...observedLevels) : 0;
-        const highestObservedCount = highestObservedLevel > 0
-            ? Number(mergedDrops[highestObservedLevel]) || 0
-            : 0;
-        const completedStartLevels = [];
-        if (highestObservedLevel > 0) {
-            for (const item of selectedItems) {
-                const completedFromRecord = Math.max(0, Math.floor(
-                    Number(item.parsedData.drops?.[highestObservedLevel]) || 0
-                ));
-                for (let index = 0; index < completedFromRecord; index++) {
-                    completedStartLevels.push(item.parsedData.startLevel);
-                }
-            }
-        }
-
-        // 分析合并结果
-        const mergedAnalysis = analyzeEnhancementResult(mergedParsedData);
-
-        // 应用偏好等级判定（复用一般场景的逻辑）
-        const preferenceLevels = getGlobalPreferenceLevels();
-        const preferredAnalysis = applyPreferredTarget(mergedAnalysis, preferenceLevels);
-
-        // 使用偏好等级判定后的目标等级和成功状态
-        let targetLevel = preferredAnalysis.targetLevel;
-        let success = preferredAnalysis.success;
-
-        // 重新判断成功状态：合并后的掉落中有目标等级的物品
-        // 只要合并统计后有目标等级的掉落，就认为整体成功
-        if (targetLevel > maxStartLevel && mergedDrops[targetLevel] && mergedDrops[targetLevel] > 0) {
-            success = true;
-        }
-        // 弹窗的初始展示和后续切换都使用同一套计算函数。
+        // Oldest first for a continued item. A characterActionId may occur
+        // in multiple history segments; never group on the action id alone.
+        const rows = selection.sort((a, b) => {
+            const left = a.data.parsedData.rawRecord, right = b.data.parsedData.rawRecord;
+            if (left && right) return Date.parse(left.startTime) - Date.parse(right.startTime);
+            return a.element.compareDocumentPosition(b.element) & 4 ? 1 : -1;
+        }).map(e => e.data);
+        const last = rows.at(-1).config;
+        const highestObservedLevel = Math.max(0, ...Object.keys(mergedDrops).map(Number));
+        const highestObservedCount = mergedDrops[highestObservedLevel] || 0;
+        const multiEligible = highestObservedCount >= 2 && rows.every(({parsedData: d}) =>
+            !d.drops[highestObservedLevel] || highestObservedLevel > d.startLevel);
         showMergeResultPopup({
-            itemName: firstItemName,
-            itemHrid: firstItemHrid,
-            recordCount: selectedItems.length,
-            totalEnhanceCount,
-            maxStartLevel,
-            minStartLevel: Number.isFinite(minStartLevel) ? minStartLevel : maxStartLevel,
-            startLevels: [...startLevels],
-            hasCommonStartLevel: startLevels.size === 1,
-            highestObservedLevel,
-            highestObservedCount,
-            completedStartLevels,
-            duration: totalDuration,
-            mergedDrops,
-            targetLevel,
-            success
+            rows, itemName: firstItemName, itemHrid: firstItemHrid, recordCount: rows.length,
+            totalEnhanceCount, warmLevel, mergedDrops, highestObservedLevel,
+            highestObservedCount, multiEligible,
+            targetLevel: last.targetLevel, success: last.success
         });
     }
 
     function getMergeEquipmentUnitCost(itemHrid, startLevel, marketData) {
-        const resolution = mooncakeResolveEnhancementStartItemPrice(itemHrid, startLevel, marketData);
-        return Number(resolution?.price) || 0;
+        const price = mooncakeResolveEnhancementStartItemPrice(itemHrid, startLevel, marketData)?.price;
+        return price > 0 ? price : null;
     }
 
-    function getMergeFinalUnitValue(itemHrid, targetLevel, success, marketData, fallbackValue) {
-        if (!success || targetLevel <= 0) return Math.max(0, Number(fallbackValue) || 0);
-
-        const marketRoot = marketData?.marketData?.[itemHrid];
-        const levelData = marketRoot?.[String(targetLevel)];
-        const askPrice = Number(levelData?.a) || 0;
-        if (askPrice > 0) return askPrice;
-
-        const bidPrice = Number(levelData?.b) || Number(marketRoot?.['0']?.b) || 0;
-        return Math.max(Math.max(0, Number(fallbackValue) || 0), bidPrice);
-    }
-
-    function getMergeCompletedStartLevels(baseData, completedCount, multiMode) {
-        const fallbackStartLevel = Math.max(0, Math.floor(Number(baseData.maxStartLevel) || 0));
-        const singleProcessStartLevel = Math.max(0, Math.floor(Number(
-            Number.isFinite(Number(baseData.minStartLevel)) ? baseData.minStartLevel : baseData.maxStartLevel
-        ) || 0));
-        if (!multiMode) return [singleProcessStartLevel];
-
-        const recordedStartLevels = Array.isArray(baseData.completedStartLevels)
-            ? baseData.completedStartLevels
-                .map(level => Math.max(0, Math.floor(Number(level) || 0)))
-                .filter(Number.isFinite)
-            : [];
-        const starts = recordedStartLevels.slice(0, completedCount);
-        while (starts.length < completedCount) starts.push(fallbackStartLevel);
-        return starts;
+    // An uncompleted attempt has no confirmed sale. Never turn the expected
+    // construction cost or the +0 buy order into a finished item's sale.
+    function getMergeFinalUnitValue(itemHrid, targetLevel, success, marketData) {
+        if (!success || targetLevel <= 0) return null;
+        const quote = marketData?.marketData?.[itemHrid]?.[targetLevel];
+        return mooncakeGetPositivePrice(quote?.a) || mooncakeGetPositivePrice(quote?.b) || null;
     }
 
     function calculateMergeEconomics(baseData, targetLevel, success, protectAt, marketData, options = {}) {
-        const { itemHrid, totalEnhanceCount, maxStartLevel, minStartLevel, mergedDrops, duration } = baseData;
-        const target = Math.max(1, Math.min(20, Math.floor(Number(targetLevel) || 1)));
-        const completedCount = Math.max(1, Math.floor(Number(options.completedCount) || 1));
-        const multiMode = options.multiMode === true;
-        const bestStrategy = findBestProtectLevel(itemHrid, target, marketData);
-        if (!bestStrategy) return null;
-
-        const actualProtectAt = protectAt !== null ? Math.min(protectAt, target) : bestStrategy.protectAt;
-        const completedStartLevels = getMergeCompletedStartLevels(baseData, completedCount, multiMode);
-        const routeSimulations = completedStartLevels.map(startLevel => (
-            target > startLevel
-                ? Enhancelate(itemHrid, target, actualProtectAt, null, startLevel)
-                : { actions: 0, protectCount: 0, exp: 0 }
-        ));
-        const originalCost = completedStartLevels.reduce(
-            (sum, startLevel) => sum + getMergeEquipmentUnitCost(itemHrid, startLevel, marketData),
-            0
-        );
-
-        const expectedActions = routeSimulations.reduce(
-            (sum, simulation) => sum + (Number(simulation?.actions) || 0),
-            0
-        );
-        const expectedProtectCount = mooncakeProtectionConsumption(routeSimulations.reduce(
-            (sum, simulation) => sum + (Number(simulation?.protectCount) || 0),
-            0
-        ), bestStrategy.protectionItemHrid);
-        const expectedMaterialCost = bestStrategy.perActionCost * expectedActions;
-        const expectedProtectCost = bestStrategy.minProtectCost * expectedProtectCount;
-        const expectedTotalCost = originalCost + expectedMaterialCost + expectedProtectCost;
-
-        const actualMaterialCost = bestStrategy.perActionCost * totalEnhanceCount;
-        const protectionInference = getActualProtectionInference(
-            mergedDrops,
-            actualProtectAt,
-            target,
-            success ? completedCount : 0,
-            multiMode ? completedStartLevels : (Number.isFinite(Number(minStartLevel)) ? minStartLevel : maxStartLevel)
-        );
-        const actualProtectCount = typeof protectionInference === 'number'
-            ? protectionInference
-            : Math.max(0, protectionInference.inferredCount);
-        if ((actualProtectCount > 0 || expectedProtectCount > 0) && !(bestStrategy.minProtectCost > 0)) return null;
-        const actualProtectCost = bestStrategy.minProtectCost * actualProtectCount;
-        const actualTotalCost = originalCost + actualMaterialCost + actualProtectCost;
-
-        const expectedUnitValue = completedCount > 0 ? expectedTotalCost / completedCount : 0;
-        const unitFinalValue = getMergeFinalUnitValue(itemHrid, target, success, marketData, expectedUnitValue);
-        const finalValue = unitFinalValue * completedCount;
-        const netFinalValue = mooncakeGetMarketNetSaleUnitPrice(unitFinalValue, itemHrid) * completedCount;
-        const profit = netFinalValue - actualTotalCost;
-        const expectedProfit = netFinalValue - expectedTotalCost;
-        const actualHourlyWage = duration > 0 ? profit / (duration / 3600) : 0;
-        const expectedDuration = totalEnhanceCount > 0
-            ? (expectedActions / totalEnhanceCount) * duration
-            : 0;
-        const expectedHourlyWage = expectedDuration > 0 ? expectedProfit / (expectedDuration / 3600) : 0;
-        const diff = actualTotalCost - expectedTotalCost;
-
+        const { itemHrid, rows } = baseData;
+        const { multiMode, separate } = options;
+        const continued = !multiMode && !separate;
+        const costs = [], products = [];
+        for (let i = 0; i < rows.length; i++) {
+            const { parsedData: data, config } = rows[i];
+            const pieces = multiMode ? data.drops[targetLevel] || 0 : 1;
+            const nextStart = continued ? rows[i+1]?.parsedData.startLevel : null;
+            const settings = separate ? config : {
+                targetLevel, success: success && (multiMode ? pieces > 0 : i === rows.length - 1),
+                protectAt: protectAt ?? config.protectAt
+            };
+            const cost = mooncakeLootEconomics(data, settings, marketData, {
+                pieces: Math.max(1, pieces), nextStart
+            });
+            if (!cost) return null;
+            costs.push(cost);
+            // A resumed item only incurs its starting cost and expectation once.
+            if (continued && i > 0) continue;
+            const start = getMergeEquipmentUnitCost(itemHrid, data.startLevel, marketData);
+            const completed = separate ? config.success : success && pieces > 0;
+            products.push({ pieces: Math.max(1, pieces), start, cost, data, target: settings.targetLevel, completed });
+        }
+        if (!products.length) return null;
+        for (const p of products) {
+            const end = (continued ? costs.at(-1) : p.cost).observedEnd;
+            p.completed &&= end == null || end >= p.target;
+            p.value = getMergeFinalUnitValue(itemHrid, end ?? p.target, p.completed, marketData);
+            p.expectedValue = getMergeFinalUnitValue(itemHrid, p.target, p.completed, marketData);
+        }
+        const sum = (list, value) => {
+            let total = 0;
+            for (const entry of list) {
+                const n = value(entry);
+                if (!Number.isFinite(n)) return null;
+                total += n * (entry.pieces ?? 1);
+            }
+            return total;
+        };
+        const originalCost = sum(products, p => p.start);
+        const completedCount = sum(products, p => p.completed ? 1 : 0);
+        const expectedActions = sum(products, p => p.cost.expectedActions);
+        const expectedProtectCount = sum(products, p => p.cost.expectedProtectCount);
+        const expectedMaterialCost = sum(products, p => p.cost.expectedMaterialCost);
+        const expectedProtectCost = sum(products, p => p.cost.expectedProtectCost);
+        const expectedTotalCost = sum([originalCost, expectedMaterialCost, expectedProtectCost], n => n);
+        const actualMaterialCost = sum(costs, c => c.actualMaterialCost);
+        const actualProtectCount = sum(costs, c => c.actualProtectCount);
+        const actualProtectCost = sum(costs, c => c.actualProtectCost);
+        const actualTotalCost = sum([originalCost, actualMaterialCost, actualProtectCost], n => n);
+        const finalValue = sum(products, p => p.value);
+        const netFinalValue = sum(products, p => p.value == null ? null : mooncakeGetMarketNetSaleUnitPrice(p.value, itemHrid));
+        const profit = netFinalValue == null || actualTotalCost == null ? null : netFinalValue - actualTotalCost;
+        const expectedNet = sum(products, p => p.expectedValue == null ? null : mooncakeGetMarketNetSaleUnitPrice(p.expectedValue, itemHrid));
+        const expectedProfit = expectedNet == null || expectedTotalCost == null ? null : expectedNet - expectedTotalCost;
+        // Missing even one interval would inflate the hourly rate. Independent
+        // rows may have used different equipment or speed buffs.
+        const duration = sum(rows, r => r.parsedData.duration > 0 ? r.parsedData.duration : null);
+        const expectedDuration = !duration ? null : continued
+            ? expectedActions * duration / baseData.totalEnhanceCount
+            : sum(products, p => p.cost.expectedActions * p.data.duration / p.data.enhanceCount);
+        const diff = actualTotalCost == null || expectedTotalCost == null ? null : actualTotalCost - expectedTotalCost;
         return {
-            ...baseData,
-            targetLevel: target,
-            success,
-            completedCount,
-            completedStartLevels,
-            originalCost,
-            actualMaterialCost,
-            actualProtectCount,
-            protectionInference,
-            protectionInferenceValid: typeof protectionInference === 'number' || protectionInference.inferredCount >= 0,
-            actualProtectCost,
-            actualTotalCost,
-            expectedActions,
-            expectedProtectCount,
-            expectedMaterialCost,
-            expectedProtectCost,
-            expectedTotalCost,
-            unitFinalValue,
-            finalValue,
-            netFinalValue,
-            profit,
-            profitColor: profit >= 0 ? 'rgb(100, 255, 100)' : 'rgb(255, 100, 100)',
-            expectedProfit,
-            actualHourlyWage,
-            expectedDuration,
-            expectedHourlyWage,
-            diffText: diff >= 0 ? `${t.aboveExpected}: ${formatNumber(diff)}` : `${t.belowExpected}: ${formatNumber(Math.abs(diff))}`,
-            diffColor: diff >= 0 ? 'rgb(255, 100, 100)' : 'rgb(100, 255, 100)',
-            bestStrategy,
-            actualProtectAt
+            ...baseData, duration, targetLevel, success, completedCount, originalCost, actualMaterialCost, actualProtectCount,
+            actualProtectCost, actualTotalCost, expectedActions, expectedProtectCount, expectedMaterialCost,
+            expectedProtectCost, expectedTotalCost, unitFinalValue: products[0].value, finalValue, netFinalValue,
+            profit, expectedProfit, expectedDuration, expectedNet, diff, costs,
+            actualHourlyWage: profit != null && duration > 0 ? profit * 3600 / duration : null,
+            expectedHourlyWage: expectedProfit != null && expectedDuration > 0 ? expectedProfit * 3600 / expectedDuration : null,
+            complete: costs.every(c => c.complete), covered: sum(costs, c => c.covered),
+            triggered: sum(costs, c => c.triggered), saved: sum(costs, c => c.saved),
+            noProtection: costs.every(c => c.noProtection)
         };
     }
+
 
     // 显示合并结果弹出框
     function showMergeResultPopup(initialData) {
         // 使用闭包保存当前配置
         let currentTargetLevel = initialData.targetLevel;
         let currentSuccess = initialData.success;
-        let currentProtectAt = null; // null表示使用自动最优
+        let currentProtectAt = null; // 默认沿用每行的保护设置
         let currentMultiMode = false;
         let targetBeforeMulti = currentTargetLevel;
         let successBeforeMulti = currentSuccess;
-        const completedStartLevels = Array.isArray(initialData.completedStartLevels)
-            ? initialData.completedStartLevels
-            : [];
-        const multiEligible = initialData.highestObservedCount >= 2 &&
-            completedStartLevels.length === initialData.highestObservedCount &&
-            completedStartLevels.every(startLevel => initialData.highestObservedLevel > startLevel);
-        const multiUnavailableTitle = initialData.highestObservedCount < 2
-            ? '最高强化等级不足两件，不能启用多件模式'
-            : completedStartLevels.length !== initialData.highestObservedCount
-                ? '无法确定每件成品对应的起始强化等级'
-                : '成品强化等级必须高于各自的起始强化等级';
+        const { multiEligible } = initialData;
+        const multiUnavailableTitle = '最高等级至少出现两次，且须高于对应起始等级';
+        let separate = initialData.recordCount > 1 && initialData.rows.some(({config, parsedData}, i, rows) =>
+            config.hasCustomTarget || config.hasCustomSuccess || config.protectAt != null ||
+            (i < rows.length - 1 && (config.success || !parsedData.drops[rows[i + 1].parsedData.startLevel])));
 
         const marketData = getMarketData();
         if (!marketData) {
@@ -12241,72 +12157,74 @@
             return;
         }
 
-        // 创建更新函数
+        // Resolve one native icon, not a DOM search for every level × row.
+        let template;
+        for (const {element} of getSelectedEntries()) {
+            const source = Array.from(element.querySelectorAll('[class*="Item_itemContainer"]'))
+                .find(el => mooncakeGetLootItemHrid(el) === initialData.itemHrid);
+            template = source?.querySelector('[class*="Item_item__"]');
+            if (template) break;
+        }
+        const dropsHtml = '<div style="display:flex;gap:4px;overflow-x:auto;padding:6px 0">' +
+            Object.entries(initialData.mergedDrops).map(([level, count]) => {
+                if (!template) return '<span style="white-space:nowrap;padding:4px">+' + level + ' × ' + count + '</span>';
+                const icon = template.cloneNode(true);
+                const qty = icon.querySelector('[class*="Item_count"]');
+                if (qty) qty.textContent = count;
+                icon.querySelector('[class*="Item_enhancementLevel"]')?.remove();
+                if (+level) {
+                    const badge = document.createElement('div');
+                    badge.className = 'Item_enhancementLevel__19g-e enhancementProcessed enhancementLevel_' + level;
+                    badge.textContent = '+' + level;
+                    icon.appendChild(badge);
+                }
+                return '<div class="Item_itemContainer__x7kH1" style="margin:0">' + icon.outerHTML + '</div>';
+            }).join('') + '</div>';
+
         const updateDisplay = () => {
-            const completedCount = currentMultiMode ? initialData.highestObservedCount : 1;
-            const data = recalculateMergeData(
-                initialData,
-                currentTargetLevel,
-                currentSuccess,
-                currentProtectAt,
-                marketData,
-                { completedCount, multiMode: currentMultiMode }
+            const data = calculateMergeEconomics(
+                initialData, currentTargetLevel, currentSuccess, currentProtectAt, marketData,
+                { multiMode: currentMultiMode, separate: separate && !currentMultiMode }
             );
             if (!data) {
-                alert(isZH ? '无法估算强化成本，请检查白板、强化材料及保护物品的报价。' : 'Cannot value this route. Check base, material and protection quotes.');
-                return;
-            }
-            if (currentMultiMode && !data.protectionInferenceValid) {
-                currentMultiMode = false;
-                currentTargetLevel = targetBeforeMulti;
-                currentSuccess = successBeforeMulti;
-                alert('当前掉落记录无法可靠推算多件模式的保护消耗，请按单件模式计算');
-                updateDisplay();
+                alert(isZH ? '缺报价，无法估算强化成本。' : 'Missing quotes for this route.');
                 return;
             }
             renderMergePopup(data, currentTargetLevel, currentSuccess, currentProtectAt);
         };
 
-        // 初始渲染
         updateDisplay();
-
-        function recalculateMergeData(baseData, targetLevel, success, protectAt, marketData, options) {
-            return calculateMergeEconomics(baseData, targetLevel, success, protectAt, marketData, options);
-        }
 
         function renderMergePopup(data, targetLevel, success, protectAt) {
             const {
-                itemName,
-                actualMaterialCost, actualProtectCost, actualProtectCount,
+                itemName, actualMaterialCost, actualProtectCost, actualProtectCount,
                 expectedMaterialCost, expectedProtectCost, expectedProtectCount,
-                diffText, diffColor, originalCost, finalValue, profit, profitColor,
-                expectedProfit, expectedHourlyWage, bestStrategy, actualProtectAt,
+                originalCost, finalValue, profit, expectedProfit, expectedHourlyWage,
                 expectedActions, actualTotalCost, expectedTotalCost, actualHourlyWage,
-                completedCount, unitFinalValue, netFinalValue
+                completedCount, unitFinalValue, netFinalValue, diff
             } = data;
+            const amount = n => n == null ? '—' : formatNumber(n);
+            const hourly = n => n == null ? '—' : mooncakeFormatHourlyWageWithStyle(n);
+            const diffColor = diff == null ? '#aaa' : diff >= 0 ? '#ff7777' : '#7ae5a0';
+            const protectionNames = [...new Set(data.costs.map(mooncakeLootProtectionName))];
+            const protectionLabel = mooncakeEscapeHtml(protectionNames.join(' / '));
+            const summary = data.noProtection ? '' : ' · ' + mooncakeLootProtectionText(data);
+            const unavailable = actualProtectCount == null ? '掉落数量不完整' :
+                actualTotalCost == null || expectedTotalCost == null ? '成本缺价' :
+                finalValue == null ? '未全部达标或缺少成品报价' : !(data.duration > 0) ? '时长缺失' : '';
 
-            // 使用实际持续时间并格式化为标准格式
-            const durationSeconds = data.duration || 0;
+            const durationSeconds = Math.round(data.duration || 0);
             const hours = Math.floor(durationSeconds / 3600);
             const minutes = Math.floor((durationSeconds % 3600) / 60);
             const seconds = durationSeconds % 60;
-
-            // 构建持续时间字符串：4h 28m 55s
-            let durationText = '';
-            if (hours > 0) {
-                durationText += `${hours}h `;
-            }
-            if (minutes > 0 || hours > 0) {
-                durationText += `${minutes}m `;
-            }
-            durationText += `${seconds}s`;
-            durationText = durationText.trim();
+            const durationText = data.duration > 0 ?
+                (hours ? hours + 'h ' : '') + (minutes || hours ? minutes + 'm ' : '') + seconds + 's' : '—';
 
             // 计算记录数量
             const recordCount = data.recordCount;
-            const finalValueText = currentMultiMode
-                ? `${formatNumber(unitFinalValue)} × ${completedCount} = ${formatNumber(finalValue)} (税后: ${formatNumber(netFinalValue)})`
-                : `${formatNumber(finalValue)} (税后: ${formatNumber(netFinalValue)})`;
+            const finalValueText = finalValue == null ? '—' :
+                (currentMultiMode ? amount(unitFinalValue) + ' × ' + completedCount + ' = ' : '') +
+                amount(finalValue) + ' (税后 ' + amount(netFinalValue) + ')';
 
             // 移除旧的弹出框（如果存在）
             const oldPopup = document.querySelector('.merge-result-popup');
@@ -12342,177 +12260,88 @@
                 targetOptions += `<option value="${i}" ${selected}>+${i}</option>`;
             }
 
-            // 生成保护等级选项
-            const autoProtectLabel = isZH ? `自动(+${bestStrategy.protectAt})` : `Auto(+${bestStrategy.protectAt})`;
-            let protectOptions = `<option value="auto">${autoProtectLabel}</option>`;
+            const defaults = [...new Set(data.costs.map((cost, i) =>
+                cost.noProtection ? '无' : '+' + (data.rows[i].config.protectAt ?? cost.autoProtect)))];
+            const autoLabel = defaults.length === 1 ? '沿用记录 (' + defaults[0] + ')' : '沿用各行';
+            let protectOptions = '<option value="auto">' + autoLabel + '</option>';
             for (let i = 2; i <= targetLevel; i++) {
-                const selected = (protectAt !== null && i === actualProtectAt) ? 'selected' : '';
+                const selected = i === protectAt ? 'selected' : '';
                 protectOptions += `<option value="${i}" ${selected}>+${i}</option>`;
             }
-            if (protectAt === null) {
-                protectOptions = protectOptions.replace('value="auto"', 'value="auto" selected');
-            }
 
-            // 生成等级分布HTML（参考原行动记录的形式）
-        let dropsHtml = '<div style="margin-top: 15px; margin-bottom: 15px;"></div>';
-        dropsHtml += '<div style="display: flex; flex-wrap: nowrap; gap: 3px; margin-top: 8px; padding: 10px; overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; background: rgba(30,30,30,0.8); border-radius: 6px;">';
-
-        // 添加等级分布项（参考原行动记录的Item_itemContainer__x7kH1结构）
-        const sortedLevels = Object.keys(data.mergedDrops).map(Number).sort((a, b) => a - b);
-        for (const level of sortedLevels) {
-            const count = data.mergedDrops[level];
-
-            // 获取物品图标（使用第一个选择的记录的第二个图标，避免干扰）
-            let itemIconHtml = '';
-            for (const entry of getSelectedEntries()) {
-                const element = entry.element;
-                const itemContainers = element.querySelectorAll('.Item_itemContainer__x7kH1');
-                if (itemContainers.length >= 2 && !itemIconHtml) {
-                    // 使用第二个物品容器（索引为1）
-                    const secondItemContainer = itemContainers[1];
-                    const itemElement = secondItemContainer.querySelector('.Item_item__2De2O');
-                    if (itemElement) {
-                        // 克隆整个物品元素的HTML结构
-                        const clonedElement = itemElement.cloneNode(true);
-                        // 更新数量
-                        const countDiv = clonedElement.querySelector('.Item_count__1HVvv');
-                        if (countDiv) {
-                            countDiv.textContent = count;
-                        }
-                        // 添加或更新强化等级
-                        if (level > 0) {
-                            let levelDiv = clonedElement.querySelector('.Item_enhancementLevel__19g-e');
-                            if (!levelDiv) {
-                                levelDiv = document.createElement('div');
-                                levelDiv.className = `Item_enhancementLevel__19g-e enhancementProcessed enhancementLevel_${level}`;
-                                clonedElement.appendChild(levelDiv);
-                            }
-                            levelDiv.textContent = `+${level}`;
-                        } else {
-                            // 移除强化等级（如果有）
-                            const levelDiv = clonedElement.querySelector('.Item_enhancementLevel__19g-e');
-                            if (levelDiv) {
-                                levelDiv.remove();
-                            }
-                        }
-                        itemIconHtml = clonedElement.outerHTML;
-                    }
-                }
-            }
-
-            if (itemIconHtml) {
-                dropsHtml += `<div class="Item_itemContainer__x7kH1" style="margin: 0;">${itemIconHtml}</div>`;
-            } else {
-                // 备用方案
-                dropsHtml += `<div style="display: flex; flex-direction: column; align-items: center; min-width: 60px;">
-                    <div style="width: 40px; height: 40px; background: rgba(50,50,50,0.8); border-radius: 4px; display: flex; align-items: center; justify-content: center; margin-bottom: 4px;">
-                        📦
-                        ${level > 0 ? `<div style="position: absolute; bottom: 0; right: 0; background: rgba(0,0,0,0.7); border-radius: 50%; width: 16px; height: 16px; display: flex; align-items: center; justify-content: center; font-size: 10px; color: #fff;">+${level}</div>` : ''}
-                    </div>
-                    <div style="font-size: 12px; text-align: center;">${count}</div>
-                </div>`;
-            }
-        }
-            dropsHtml += '</div>';
-
-            // 生成HTML内容
+            const cells = (label, actual, expected) => `<tr><td>${label}</td><td>${actual}</td><td>${expected}</td></tr>`;
+            const profitCell = n => n == null ? '—' : formatNumberWithStyle(n);
+            const disabled = separate || currentMultiMode ? 'disabled' : '';
+            const details = data.costs.map((cost, i) => {
+                const row = data.rows[i];
+                const text = [
+                    '#' + (i + 1), mooncakeLootProtectionName(cost),
+                    cost.noProtection ? '' : '+' + cost.protectAt + ' 保',
+                    cost.noProtection ? '' : mooncakeLootProtectionText(cost),
+                    cost.noProtection ? '' : '单价 ' + amount(cost.unit || null) + '，合计 ' + amount(cost.actualProtectCost),
+                    cost.covered ? '已记录 ' + cost.covered + '/' + row.parsedData.enhanceCount : '',
+                    row.parsedData.rawRecord ? '' : '保护物按当前推荐'
+                ].filter(Boolean).join(' · ');
+                return '<div>' + mooncakeEscapeHtml(text) + '</div>';
+            }).join('');
             popup.innerHTML = `
-                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
-                    <h3 style="margin: 0; color: #fff; font-size: 17px;">合并${recordCount}行记录 强化 - ${itemName}</h3>
-                    <button class="merge-popup-close" style="
-                        background: rgba(255,100,100,0.5);
-                        border: 1px solid #666;
-                        border-radius: 4px;
-                        color: #fff;
-                        cursor: pointer;
-                        padding: 4px 8px;
-                        font-size: 12px;
-                    ">关闭</button>
+                <style>
+                  .merge-result-popup label,.mc-merge-tools{display:flex;align-items:center;gap:5px}
+                  .mc-merge-tools{background:#ffffff0a;padding:8px;gap:8px 15px;flex-wrap:wrap;margin-bottom:10px}
+                  .mc-merge-tools select{background:#2b2e39;color:inherit;border:1px solid #565a68;border-radius:4px;padding:3px}
+                  .mc-merge-tools select:disabled{opacity:.55}
+                  .mc-loot-summary{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}
+                  .mc-loot-summary :is(th,td){padding:5px 4px;text-align:right;white-space:nowrap}
+                  .mc-loot-summary :is(th,td):first-child{text-align:left}
+                  .mc-loot-summary th{border-bottom:1px solid #ffffff30;color:#c6cbde;font-size:12px}
+                  .mc-loot-summary tr:nth-child(5){border-top:1px solid #ffffff30;font-weight:bold}
+                  .merge-result-popup summary{cursor:pointer;color:#a5e2c3}
+                </style>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px">
+                    <strong style="font-size:16px">合并 ${recordCount} 行 · ${mooncakeEscapeHtml(itemName)}</strong>
+                    <button class="merge-popup-close" style="background:#843e48;color:white;border:0;border-radius:4px;padding:5px 10px">关闭</button>
                 </div>
-
-                <!-- 配置控制区域 -->
-                <div style="margin-bottom: 12px; padding: 8px; background: rgba(30,30,30,0.8); border-radius: 6px; display: flex; align-items: center; flex-wrap: wrap; gap: 8px;">
-                    <label style="display: flex; align-items: center; gap: 4px;">
-                        ${t.target}:
-                        <select class="merge-target-select" ${currentMultiMode ? 'disabled' : ''} style="background: rgba(50,50,50,0.8); color: #e0e0e0; border: 1px solid #555; border-radius: 4px; padding: 2px 4px; font-size: 11px;">
-                            ${targetOptions}
+                <div class="mc-merge-tools">
+                    <label ${currentMultiMode ? 'style="display:none"' : ''}>核算方式
+                        <select class="merge-mode-select" ${currentMultiMode ? 'disabled' : ''}>
+                            <option value="continued">单件续强</option>
+                            <option value="separate" ${separate && !currentMultiMode ? 'selected' : ''}>逐行独立</option>
                         </select>
                     </label>
-                    <label style="display: flex; align-items: center; gap: 4px;">
-                        ${t.protectLevel}:
-                        <select class="merge-protect-select" style="background: rgba(50,50,50,0.8); color: #e0e0e0; border: 1px solid #555; border-radius: 4px; padding: 2px 4px; font-size: 11px;">
-                            ${protectOptions}
-                        </select>
-                    </label>
-                    <label style="display: flex; align-items: center; gap: 4px;">
-                        <input type="checkbox" class="merge-success-checkbox" ${success ? 'checked' : ''} ${currentMultiMode ? 'disabled' : ''} style="margin: 0;">
-                        <span>${t.treatAsSuccess}</span>
-                    </label>
-                    <label title="${multiEligible ? '按最高强化等级的数量计算多件成品' : multiUnavailableTitle}" style="display: flex; align-items: center; gap: 4px;">
-                        <input type="checkbox" class="merge-multi-checkbox" ${currentMultiMode ? 'checked' : ''} ${multiEligible ? '' : 'disabled'} style="margin: 0;">
-                        <span>多件模式${multiEligible ? `（${initialData.highestObservedCount}件）` : ''}</span>
-                    </label>
-                </div>
-
-                <div style="font-size: 13px;">
-                    <div style="margin-bottom: 8px; display: flex; flex-wrap: wrap; gap: 16px;">
-                        <div><strong>总强化次数:</strong> ${data.totalEnhanceCount}</div>
-                        <div><strong>总持续时间:</strong> ${durationText}</div>
-                        ${currentMultiMode ? `<div><strong>成功件数:</strong> ${completedCount}</div>` : ''}
+                    <div style="display:${separate && !currentMultiMode ? 'none' : 'contents'}">
+                        <label>${t.target}<select class="merge-target-select" ${disabled}>${targetOptions}</select></label>
+                        <label>${t.protectLevel}<select class="merge-protect-select" ${data.noProtection ? 'disabled' : ''}>${protectOptions}</select></label>
+                        <label><input type="checkbox" class="merge-success-checkbox" ${success ? 'checked' : ''} ${disabled}>${t.treatAsSuccess}</label>
                     </div>
+                    <label title="${multiEligible ? '按最高等级的出现次数估算成品件数' : multiUnavailableTitle}">
+                        <input type="checkbox" class="merge-multi-checkbox" ${currentMultiMode ? 'checked' : ''} ${multiEligible ? '' : 'disabled'}>
+                        多件模式${multiEligible ? '（' + initialData.highestObservedCount + '件）' : ''}
+                    </label>
+                </div>
+                <div style="font-size:13px">
+                    总强化次数 ${data.totalEnhanceCount}　总持续时间 ${durationText}　${currentMultiMode || separate ? '达标 ' + completedCount + ' 件' : ''}
                     ${dropsHtml}
-                    <div style="margin-top: 10px; padding-top: 8px; border-top: 1px solid #555;">
-                        <strong>收益成本分析:</strong>
-                        <table style="width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 13px;">
-                            <tr>
-                                <th style="text-align: left; padding: 4px; border-bottom: 1px solid #555; color: #ccc; font-size: 12px;">项目</th>
-                                <th style="text-align: right; padding: 4px; border-bottom: 1px solid #555; color: #ccc; font-size: 12px;">实际</th>
-                                <th style="text-align: right; padding: 4px; border-bottom: 1px solid #555; color: #ccc; font-size: 12px;">预期</th>
-                            </tr>
-                            <tr>
-                                 <td style="padding: 4px; color: #e0e0e0;">装备成本</td>
-                                 <td style="text-align: right; padding: 4px; color: #e0e0e0;">${formatNumber(originalCost)}</td>
-                                <td style="text-align: right; padding: 4px; color: #e0e0e0;">${formatNumber(originalCost)}</td>
-                            </tr>
-                            <tr>
-                                <td style="padding: 4px; color: #e0e0e0;">材料成本</td>
-                                <td style="text-align: right; padding: 4px; color: #e0e0e0;">${formatNumber(actualMaterialCost)} / ${data.totalEnhanceCount}</td>
-                                <td style="text-align: right; padding: 4px; color: #e0e0e0;">${formatNumber(expectedMaterialCost)} / ${Math.round(expectedActions)}</td>
-                            </tr>
-                            <tr>
-                                <td style="padding: 4px; color: #e0e0e0;">保护成本（推算）</td>
-                                <td style="text-align: right; padding: 4px; color: #e0e0e0;">${formatNumber(actualProtectCost)} / ${actualProtectCount || 0}个</td>
-                                <td style="text-align: right; padding: 4px; color: #e0e0e0;">${formatNumber(expectedProtectCost)} / ${(expectedProtectCount || 0).toFixed(2)}个</td>
-                            </tr>
-                            <tr style="font-weight: bold;">
-                                 <td style="padding: 4px; color: #e0e0e0;">成本合计</td>
-                                <td style="text-align: right; padding: 4px; color: #e0e0e0;">${formatNumber(actualTotalCost)}</td>
-                                <td style="text-align: right; padding: 4px; color: #e0e0e0;">${formatNumber(expectedTotalCost)}</td>
-                            </tr>
-                            <tr>
-                                <td style="padding: 4px; color: ${diffColor}; font-weight: bold;">${diffText.includes(t.aboveExpected) ? t.aboveExpected : t.belowExpected}</td>
-                                <td style="text-align: right; padding: 4px; color: ${diffColor}; font-weight: bold;">${diffText.replace(t.aboveExpected + ': ', '').replace(t.belowExpected + ': ', '')}</td>
-                                <td style="text-align: right; padding: 4px; color: #e0e0e0;">-</td>
-                            </tr>
-                            <tr style="border-top: 1px solid #555;">
-                                 <td style="padding: 4px; color: #e0e0e0;">最终价值</td>
-                                <td style="text-align: right; padding: 4px; color: #e0e0e0;">${finalValueText}</td>
-                                <td style="text-align: right; padding: 4px; color: #e0e0e0;">-</td>
-                            </tr>
-                            <tr>
-                                <td style="padding: 4px; color: #e0e0e0;">收益</td>
-                                <td style="text-align: right; padding: 4px; color: ${profitColor}; font-weight: bold;">${formatNumberWithStyle(profit)}</td>
-                                <td style="text-align: right; padding: 4px; color: #e0e0e0;">${formatNumberWithStyle(expectedProfit)}</td>
-                            </tr>
-                            <tr>
-                                <td style="padding: 4px; color: #e0e0e0;">工时费/h</td>
-                                <td style="text-align: right; padding: 4px; color: #e0e0e0; font-variant-numeric: tabular-nums;">${mooncakeFormatHourlyWageWithStyle(actualHourlyWage)}</td>
-                                <td style="text-align: right; padding: 4px; color: #e0e0e0; font-variant-numeric: tabular-nums;">${mooncakeFormatHourlyWageWithStyle(expectedHourlyWage)}</td>
-                            </tr>
-                        </table>
+                    <details style="line-height:1.65;margin:5px 0 10px">
+                        <summary>${protectionLabel}${summary}</summary>
+                        <div style="max-height:140px;overflow:auto;color:#c8cddd">${details}</div>
+                    </details>
+                    <div style="overflow-x:auto"><table class="mc-loot-summary">
+                        <tr><th>收益成本分析</th><th>记录估值</th><th>预期</th></tr>
+                        ${cells('装备成本',amount(originalCost),amount(originalCost))}
+                        ${cells('材料成本',amount(actualMaterialCost) + ' / ' + data.totalEnhanceCount,amount(expectedMaterialCost) + ' / ' + Math.round(expectedActions))}
+                        ${cells(data.complete ? '保护成本' : '保护成本（推算）',amount(actualProtectCost) + ' / ' + (actualProtectCount ?? '—') + '个',amount(expectedProtectCost) + ' / ' + expectedProtectCount.toFixed(2) + '个')}
+                        ${cells('成本合计',amount(actualTotalCost),amount(expectedTotalCost))}
+                        ${diff == null ? '' : cells(diff >= 0 ? t.aboveExpected : t.belowExpected,'<span style="color:' + diffColor + '">' + amount(Math.abs(diff)) + '</span>', '—')}
+                        ${cells('最终价值',finalValueText,data.expectedNet == null ? '—' : '税后 ' + amount(data.expectedNet))}
+                        ${cells('收益',profitCell(profit),profitCell(expectedProfit))}
+                        ${cells('工时费/h',hourly(actualHourlyWage),hourly(expectedHourlyWage))}
+                    </table></div>
+                    <div style="color:#afb7cd;font-size:12px;margin-top:8px;line-height:1.5">
+                        ${unavailable ? '<span style="color:#ffd083">' + unavailable + '，相关项目留空。</span>' : ''}
+                        ${currentMultiMode ? '按最高等级出现次数计件。' : separate ? '每行单独计入起始装备，保留各行目标和起保设置。' : '按时间顺序续强，只计一次底子，预期参考首段方案。'}
+                        按现价估值，节用只扣已确认部分。— 表示未知。
                     </div>
-                </div>
-            `;
+                </div>`;
 
             // 添加点击外部关闭功能
             const overlay = document.createElement('div');
@@ -12549,9 +12378,27 @@
             const protectSelect = popup.querySelector('.merge-protect-select');
             const successCheckbox = popup.querySelector('.merge-success-checkbox');
             const multiCheckbox = popup.querySelector('.merge-multi-checkbox');
+            popup.querySelector('.merge-mode-select').addEventListener('change', e => {
+                separate = e.target.value === 'separate';
+                currentProtectAt = null;
+                updateDisplay();
+            });
 
-            targetSelect.addEventListener('change', () => {
-                currentTargetLevel = parseInt(targetSelect.value);
+            targetSelect.addEventListener('change', async () => {
+                const target = Number(targetSelect.value);
+                if (target > initialData.warmLevel) {
+                    const isCurrent = () => popup.isConnected && Number(targetSelect.value) === target;
+                    const ready = await mooncakeWaitForEnhancementRoutePrewarm(data.itemHrid, target, {
+                        startLevels: data.rows.map(row => row.parsedData.startLevel), isCurrent
+                    });
+                    if (!isCurrent()) return;
+                    if (!ready) { targetSelect.value = String(currentTargetLevel); return; }
+                    initialData.warmLevel = target;
+                }
+                const lastEnd = data.costs.at(-1).observedEnd;
+                currentSuccess = (lastEnd ?? initialData.highestObservedLevel) >= target;
+                currentTargetLevel = target;
+                currentProtectAt = null;
                 updateDisplay();
             });
 
@@ -12569,6 +12416,7 @@
 
             if (multiCheckbox) {
                 multiCheckbox.addEventListener('change', () => {
+                    currentProtectAt = null;
                     if (multiCheckbox.checked) {
                         targetBeforeMulti = currentTargetLevel;
                         successBeforeMulti = currentSuccess;
@@ -12594,6 +12442,7 @@
     const BLT_WS_MESSAGE_TYPES = new Set([
         'init_character_data',
         'init_client_data',
+        'loot_log_updated',
         'skills_updated',
         'items_updated',
         'house_rooms_updated',
@@ -12708,6 +12557,10 @@
 
     function mooncakeHandleCharacterWebSocketMessage(obj) {
         if (!obj || typeof obj !== 'object') return false;
+        if (obj.type === 'loot_log_updated') {
+            mooncakeIndexLootRecords(obj.lootLog);
+            return true;
+        }
         if (obj.type === 'init_character_data') {
             mooncakeCharacterStreamId = obj.character?.id == null ? null : String(obj.character.id);
             mooncakeApplyCharacterData({
@@ -12836,14 +12689,15 @@
             const itemUpdates = mooncakeCollectionValues(obj.endCharacterItems)
                 .filter(item => item?.itemLocationHrid);
             const completeItems = mooncakeIsCompleteCharacterDelta('items', obj.endCharacterItems, true);
-            // Read the old stacks before applying the completion. A visual
-            // effect must never interrupt the inventory or action update.
+            // Observe the old stacks before applying the completion. Recording
+            // enhancement consumption does not depend on the animation setting.
             if (completeItems && itemUpdates.length && obj.type === 'action_completed' && obj.endCharacterAction?.secondaryItemHash &&
-                config.features?.conservationEffect !== false && mooncakeGearState.stones.size) {
+                (obj.endCharacterAction.actionHrid === '/actions/enhancing/enhance' ||
+                    (config.features?.conservationEffect !== false && mooncakeGearState.stones.size))) {
                 try {
                     mooncakeCheckConservation(obj.endCharacterAction, itemUpdates);
                 } catch (error) {
-                    console.warn('[MoonCake] Conservation effect skipped', error);
+                    console.warn('[MoonCake] Conservation observation skipped', error);
                 }
             }
             if (obj.endCharacterAction) mooncakeApplyCompletedCharacterAction(obj.endCharacterAction, itemUpdates);
@@ -13037,6 +12891,129 @@
         };
     }
 
+    // Store one small aggregate per loot interval, never a replay of the character
+    // stream. A gap is permanent: actionCount must match before we call a
+    // record complete. Capture continues when only the visual effect is off.
+    let mooncakeLedger = null;
+    let mooncakeLedgerTimer = 0;
+
+    function mooncakeFlushLootLedger() {
+        if (!mooncakeLedgerTimer) return;
+        clearTimeout(mooncakeLedgerTimer);
+        mooncakeLedgerTimer = 0;
+        try {
+            localStorage.setItem(mooncakeLedger.key, JSON.stringify([...mooncakeLedger.rows]));
+        } catch (_) {} // Quota and private browsing must not interrupt gameplay.
+    }
+    window.addEventListener('pagehide', mooncakeFlushLootLedger);
+
+    function mooncakeLedgerRows() {
+        const key = 'mooncake.enhancing.v1.' + mooncakeCharacterId;
+        if (mooncakeLedger?.key === key) return mooncakeLedger.rows;
+        mooncakeFlushLootLedger();
+        const rows = new Map();
+        try {
+            const saved = JSON.parse(localStorage.getItem(key) || '[]');
+            const level = (n, min) => n === null || (Number.isInteger(n) && n >= min && n <= 20);
+            for (const [id, row] of saved.slice(-50)) {
+                if (typeof id === 'string' && Array.isArray(row?.levels) && row.levels.length === 21 &&
+                    [row.created, row.start, row.firstTick, row.lastTick, row.offset, row.last, row.covered,
+                        row.saved, row.consumed, ...row.levels].every(n => Number.isSafeInteger(n) && n >= 0) &&
+                    row.firstTick > 0 && row.firstTick <= row.lastTick && Math.max(row.created, row.start) <= row.firstTick &&
+                    level(row.startLevel, 0) && level(row.protectAt, 2) && level(row.targetLevel, 1) &&
+                    Number.isInteger(row.endLevel) && row.endLevel >= 0 && row.endLevel <= 20 &&
+                    row.last - row.offset >= row.covered && row.covered >= row.saved + row.consumed &&
+                    row.levels.reduce((a, b) => a + b, 0) === row.covered && row.levels[row.endLevel]) rows.set(id, row);
+            }
+        } catch (_) {}
+        mooncakeLedger = { key, rows };
+        return rows;
+    }
+
+    function mooncakeLootLedgerFor(record) {
+        if (!mooncakeCharacterId || record?.actionHrid !== '/actions/enhancing/enhance') return null;
+        const id = String(record.characterActionId);
+        const count = Number(record.actionCount);
+        const primary = parseMooncakeEnhanceItemHash(record.primaryItemHash);
+        const start = Date.parse(record.startTime), end = Date.parse(record.endTime);
+        if (!(start > 0 && end >= start) || !Number.isSafeInteger(count) || !primary?.hrid ||
+            !record.primaryItemHash.startsWith(mooncakeCharacterId + '::/item_locations/inventory::')) return null;
+        let row;
+        for (const [key, entry] of mooncakeLedgerRows()) {
+            if (key !== id && !key.startsWith(id + ':')) continue;
+            if (entry.firstTick > end + 1000 || entry.lastTick < start - 1000) continue;
+            if (row || entry.firstTick < start - 1000 || entry.lastTick > end + 1000) return null;
+            row = entry;
+        }
+        if (!row || count < row.last - row.offset || primary.hrid !== row.item ||
+            row.secondary !== record.secondaryItemHash || (row.startLevel != null && row.startLevel !== primary.level) ||
+            (row.start && row.start !== start) || row.created > start + 1000) return null;
+        // The same item may be queued repeatedly. Reject a stale or unrelated
+        // snapshot even if a counter happens to match the cached action.
+        let total = 0;
+        for (let i = 0; i < row.levels.length; i++) {
+            const quantity = Number(record.drops?.[row.item + '::' + i] ?? 0);
+            if (!Number.isSafeInteger(quantity) || quantity < row.levels[i]) return null;
+            total += quantity;
+        }
+        if (total !== count) return null;
+        const complete = count === row.covered;
+        return {
+            complete, covered: row.covered, triggered: row.saved + row.consumed,
+            saved: row.saved, consumed: row.consumed, endLevel: count === row.last - row.offset ? row.endLevel : null,
+            protectAt: complete ? row.protectAt : null, targetLevel: complete ? row.targetLevel : null
+        };
+    }
+
+    function mooncakeLedgerStep(previous, action) {
+        const rows = mooncakeLedgerRows(), id = String(action.id), count = Number(action.currentCount);
+        const created = Date.parse(action.createdAt || previous.createdAt) || 0;
+        const start = Date.parse(action.startTime || previous.startTime) || 0;
+        const updated = Date.parse(action.updatedAt);
+        const tick = updated > created ? updated : Date.now();
+        const prior = rows.get(id);
+        // A resumed queue entry may retain its id and its running counter.
+        // Split long gaps without a start time; reject a snapshot spanning both.
+        const split = prior && (start > prior.lastTick || (!start && tick - prior.lastTick > 30000));
+        if (prior && (tick < prior.lastTick || (count <= prior.last && !(split && start && count === 1)) ||
+            (!split && start && prior.start && start !== prior.start))) return null;
+        return { rows, id, count, created, start, tick, prior, row: split ? null : prior };
+    }
+
+    function mooncakeRecordEnhanceStep(previous, action, primary, result, spent, saved, step = mooncakeLedgerStep(previous, action)) {
+        if (!step) return false;
+        const { rows, id, count, created, start, tick, prior } = step;
+        if (Math.max(start, created) > tick) return false;
+        const protectAt = Number(previous.enhancingProtectionMinLevel);
+        const targetLevel = Number(previous.enhancingMaxLevel) || null;
+        let { row } = step;
+        if (row) {
+            if (row.item !== primary.hrid || row.secondary !== action.secondaryItemHash ||
+                (created && row.created && created !== row.created)) return false;
+            if (row.protectAt !== protectAt) row.protectAt = null;
+            if (row.targetLevel !== targetLevel) row.targetLevel = null;
+        } else {
+            if (prior) {
+                rows.delete(id);
+                rows.set(id + ':' + prior.firstTick, prior);
+            }
+            row = { created, start, firstTick: tick, item: primary.hrid, secondary: action.secondaryItemHash,
+                offset: prior ? count - 1 : 0, startLevel: prior || count === 1 ? primary.level : null, protectAt, targetLevel,
+                covered: 0, consumed: 0, saved: 0, levels: Array(21).fill(0) };
+            rows.set(id, row);
+            if (rows.size > 50) rows.delete(rows.keys().next().value);
+        }
+        row.lastTick = tick;
+        row.last = count;
+        row.endLevel = result;
+        row.levels[result]++;
+        row.covered++;
+        row.consumed += spent;
+        if (saved) row.saved++;
+        if (!mooncakeLedgerTimer) mooncakeLedgerTimer = setTimeout(mooncakeFlushLootLedger, 30000);
+        return true;
+    }
+
     // The client sends final inventory stacks, not a roll result. An
     // unchanged secondary alone is inconclusive: protection is spent only
     // on a protected failure, and catalysts only on successful alchemy.
@@ -13044,35 +13021,66 @@
         const path = action.actionHrid;
         const enhancing = path === '/actions/enhancing/enhance';
         if (!enhancing && !path?.startsWith('/actions/alchemy/')) return;
-        if (document.hidden || !mooncakeCharacterId || !mooncakeHasActionSnapshot ||
+        if ((!enhancing && document.hidden) || !mooncakeCharacterId || !mooncakeHasActionSnapshot ||
             !mooncakeGearBelongsToCharacter(action) || !Array.isArray(characterInventoryItems)) return;
         const previous = mooncakeCharacterActions.find(entry => !entry.isDone);
         // The native action bar advances by id + currentCount. Reject
         // duplicates, late completions, and aggregated catch-up packets.
+        const count = Number(action.currentCount);
         if (action.id == null || previous?.id !== action.id || previous.actionHrid !== path ||
             !mooncakeGearBelongsToCharacter(previous) ||
-            Number(action.currentCount) !== Number(previous.currentCount ?? 0) + 1 ||
+            !Number.isSafeInteger(count) || count < 1 || count !== Number(previous.currentCount ?? 0) + 1 ||
             previous.secondaryItemHash !== action.secondaryItemHash) return;
         const primary = parseMooncakeEnhanceItemHash(previous.primaryItemHash);
         const secondary = parseMooncakeEnhanceItemHash(previous.secondaryItemHash);
+        const next = parseMooncakeEnhanceItemHash(action.primaryItemHash);
         if (!primary?.hrid || primary.level == null || !secondary?.hrid || secondary.level == null ||
             secondary.hrid === '/items/philosophers_mirror' ||
-            parseMooncakeEnhanceItemHash(action.primaryItemHash)?.hrid !== primary.hrid) return;
+            next?.hrid !== primary.hrid) return;
 
         const loadoutId = a => a.characterLoadoutID ?? a.characterLoadoutId ?? a.loadoutId ?? 0;
         const loadout = loadoutId(previous);
         if (String(loadout) !== String(loadoutId(action))) return;
         const minimum = Number(previous.enhancingProtectionMinLevel);
-        if (enhancing && (!Number.isInteger(minimum) || minimum < 2 ||
-            !updates.some(item => item.itemHrid === primary.hrid && Number(item.enhancementLevel) >= minimum &&
-                updates.some(result => result.itemHrid === primary.hrid && Number(result.count) > 0 &&
-                    Number(result.enhancementLevel) === Number(item.enhancementLevel) - 1)))) return;
+        let from, result, step;
+        if (enhancing) {
+            const prefix = mooncakeCharacterId + '::/item_locations/inventory::';
+            if (previous.currentCount == null || !Number.isInteger(minimum) || minimum < 2 || minimum > 20 ||
+                (action.enhancingProtectionMinLevel !== undefined && action.enhancingProtectionMinLevel !== previous.enhancingProtectionMinLevel) ||
+                (action.enhancingMaxLevel !== undefined && action.enhancingMaxLevel !== previous.enhancingMaxLevel) ||
+                ![previous.primaryItemHash, action.primaryItemHash, action.secondaryItemHash].every(h => h.startsWith(prefix))) return;
+            step = mooncakeLedgerStep(previous, action);
+            if (!step) return;
+            const { row } = step;
+            from = row?.last === count - 1 ? row.endLevel : primary.level;
+            if (from < 0 || from > 20 || next.level == null || next.level < 0 || next.level > 20) return;
+            // Most ticks do not involve protection. Use an unambiguous result
+            // hash and changed stacks directly, without indexing the backpack.
+            let ordinaryResult = next.level === from + 1 || next.level === from + 2 ||
+                (from < minimum && next.level === 0);
+            let input = false, output = false, coin = false;
+            for (const item of updates) {
+                if (item.itemLocationHrid !== '/item_locations/inventory') continue;
+                if (!mooncakeGearBelongsToCharacter(item) || (item.hash && !item.hash.startsWith(prefix))) return;
+                const level = Number(item.enhancementLevel);
+                if (item.itemHrid === secondary.hrid && level === secondary.level) ordinaryResult = false;
+                if (item.itemHrid === '/items/coin') coin = true;
+                if (item.itemHrid !== primary.hrid) continue;
+                if (level !== from && level !== next.level) ordinaryResult = false;
+                if (level === from) input = true;
+                if (level === next.level && item.count > 0) output = true;
+            }
+            if (ordinaryResult && ((input && output) || (from === 0 && next.level === 0 && coin))) {
+                mooncakeRecordEnhanceStep(previous, action, primary, next.level, 0, false, step);
+                return;
+            }
+        }
 
         const inventory = characterInventoryItems;
         const slots = mooncakeGetInventoryStackIndices(inventory);
         if (slots.size !== inventory.length) return;
         const before = (hrid, level) => Number(inventory[slots.get(hrid + ':' + level)]?.count ?? 0);
-        if (!(before(secondary.hrid, secondary.level) > 0)) return;
+        if (!enhancing && !(before(secondary.hrid, secondary.level) > 0)) return;
         const changes = new Map();
         let inputReturned = false;
         for (const item of updates) {
@@ -13082,7 +13090,8 @@
             // Multiple updates of one stack are successive absolute counts.
             const key = item.itemHrid + ':' + level;
             const change = Number(item.count) - before(item.itemHrid, level);
-            if (item.itemHrid === secondary.hrid && level === secondary.level &&
+            if ((item.itemHrid === secondary.hrid && level === secondary.level ||
+                enhancing && item.itemHrid === primary.hrid && level !== 0) &&
                 changes.has(key) && change !== changes.get(key)) return;
             // Transmutation can give back the input. Only an explicit
             // debit followed by a credit proves a return to the same stack.
@@ -13094,26 +13103,41 @@
         const detail = mooncakeGetItemDetailOfHrid(primary.hrid);
         if (!detail) return;
         if (enhancing) {
-            // Some completions carry the old hash, others already show the
-            // result. Identify the actual from/to pair by stack changes.
-            let level = null;
+            // A stale result hash is possible. Balance the actual stack changes
+            // after subtracting ordinary ingredients and the input equipment.
+            const material = hrid => (detail.enhancementCosts || []).reduce((sum, cost) =>
+                sum + (cost.itemHrid === hrid ? Number(cost.count) : 0), 0);
+            const same = secondary.hrid === primary.hrid;
+            const original = same && secondary.level === from ? 1 : 0;
+            const ordinary = secondary.level === 0 ? material(secondary.hrid) : 0;
+            let spent = -delta(secondary.hrid, secondary.level) - original - ordinary;
+            const baseUsed = material(primary.hrid);
+            let sourceSeen = false;
             for (const item of updates) {
                 if (item.itemLocationHrid !== '/item_locations/inventory' || item.itemHrid !== primary.hrid) continue;
-                const candidate = Number(item.enhancementLevel);
-                if (candidate < minimum || delta(primary.hrid, candidate) !== -1 ||
-                    delta(primary.hrid, candidate - 1) !== 1) continue;
-                if (level !== null && candidate !== level) return;
-                level = candidate;
+                const level = Number(item.enhancementLevel);
+                if (level === from) sourceSeen = true;
+                if (same && level === secondary.level) continue;
+                const amount = delta(primary.hrid, level) + (level === 0 ? baseUsed : 0) + (level === from ? 1 : 0);
+                if (!amount) continue;
+                if (amount !== 1 || (result != null && result !== level)) return;
+                result = level;
             }
-            if (level === null) return;
-            // The protection stack may also supply the original piece,
-            // a normal ingredient, or receive the downgraded piece.
-            const original = secondary.hrid === primary.hrid && secondary.level === level ? 1 : 0;
-            const ordinary = secondary.level === 0 ? (detail.enhancementCosts || [])
-                .reduce((sum, cost) => sum + (cost.itemHrid === secondary.hrid ? Number(cost.count) : 0), 0) : 0;
-            const returned = secondary.hrid === primary.hrid && secondary.level === level - 1 ? 1 : 0;
-            if (before(secondary.hrid, secondary.level) < original + ordinary + 1 ||
-                delta(secondary.hrid, secondary.level) !== returned - original - ordinary) return;
+            if (result == null && same && (spent === -1 || next.level === secondary.level)) {
+                result = secondary.level;
+                spent++;
+            }
+            if (!sourceSeen || result == null || result > 20 ||
+                (next.level !== result && next.level !== primary.level && next.level !== from)) return;
+            const protectedFailure = from >= minimum && result === from - 1;
+            if (!protectedFailure && (spent !== 0 || !(result === from + 1 || result === from + 2 ||
+                (from < minimum && result === 0)))) return;
+            if (protectedFailure && (before(secondary.hrid, secondary.level) < original + ordinary + 1 ||
+                (spent !== 0 && spent !== 1))) return;
+            if (!protectedFailure || spent) {
+                mooncakeRecordEnhanceStep(previous, action, primary, result, spent, false, step);
+                return;
+            }
         } else {
             const recipe = detail.alchemyDetail;
             const mode = path.split('/').pop();
@@ -13141,7 +13165,44 @@
         const gear = mooncakeActionGear(type, loadout);
         if ((Number(loadout) > 0 && !gear.loadout) || !gear.belt ||
             !mooncakeTalismanStats(gear.belt, gear.stones, type).conservation) return;
-        mooncakeScheduleConservationEffect(secondary.hrid, enhancing ? 'protection' : 'catalyst');
+        if (enhancing) mooncakeRecordEnhanceStep(previous, action, primary, result, 0, true, step);
+        if (!document.hidden && config.features?.conservationEffect !== false) {
+            mooncakeScheduleConservationEffect(secondary.hrid, enhancing ? 'protection' : 'catalyst', secondary.level);
+        }
+    }
+
+    function mooncakeGetConservationMode() {
+        return config.features.conservationEffect === false ? 'off' : (config.preferences.conservationEffectMode ?? 'full');
+    }
+
+    function mooncakeSetConservationMode(mode) {
+        if (mode !== 'off' && !MOONCAKE_CONSERVATION_MODES.includes(mode)) return false;
+        if (mode === mooncakeGetConservationMode()) return true;
+        cancelAnimationFrame(mooncakeConservationFrame);
+        mooncakeConservationFrame = 0;
+        mooncakeStopConservationEffect?.();
+        config.features.conservationEffect = mode !== 'off';
+        if (mode !== 'off') config.preferences.conservationEffectMode = mode;
+        saveConfig();
+        return true;
+    }
+
+    function mooncakeConservationMessage(itemHrid, kind, level = 0, barOnly = false) {
+        const group = kind === 'catalyst' ? (isZH ? '催化剂' : 'Catalyst') :
+            itemHrid === '/items/mirror_of_protection' ? (isZH ? '保护镜' : 'Mirror') : (isZH ? '保护物品' : 'Protection');
+        const rawName = getItemName(itemHrid);
+        const name = (rawName && !/[_/]/.test(rawName) && rawName !== itemHrid.split('/').pop() ? rawName : group) +
+            (level > 0 ? ' +' + level : '');
+        if (barOnly) return { name, group };
+        // Value the actual saved stack once. Never substitute a cheaper protector,
+        // another level or a buy order. Avoid loading market files on settlement.
+        const raw = marketDataCache?.[itemHrid]?.[level]?.a;
+        const price = level === 0 ? mooncakeGetMarketAskPrice(itemHrid, { marketData: marketDataCache })
+            : typeof raw === 'number' || typeof raw === 'string' ? mooncakeGetPositivePrice(raw) : 0;
+        const caption = isZH ? '节用' + name + (level > 0 ? ' 一个' : '一个') : name + ' ×1';
+        const headline = price > 0 ? (isZH ? '劲省 ' : 'Saved ') + mooncakeFormatMarketPrice(price)
+            : isZH ? '省到就是赚到！' : 'Saved!';
+        return { name, group, caption, headline };
     }
 
     function mooncakeEnsureConservationStyle() {
@@ -13163,21 +13224,423 @@
                 position:absolute; inset:0; width:100%; height:100%; z-index:2;
                 pointer-events:none; user-select:none;
             }
+            .mooncake-conservation-sky {
+                position:fixed; inset:0; z-index:2147483600; pointer-events:none; user-select:none;
+                overflow:hidden; contain:strict;
+            }
+            .mooncake-conservation-band {
+                position:absolute; inset:0 0 auto; height:min(8.125rem,100%); overflow:hidden; pointer-events:none;
+            }
+            .mooncake-conservation-wings {
+                position:absolute; left:50%; top:54%; transform:translate(-50%,-50%);
+                width:min(25.5rem,112%); height:auto; max-width:none; pointer-events:none;
+            }
+            .mooncake-conservation-band.mooncake-conservation-light {
+                position:fixed; z-index:2147483600; user-select:none;
+            }
+            .mooncake-conservation-note {
+                position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); pointer-events:none;
+                width:216px; height:auto; max-width:calc(100% - 12px);
+            }
+            .mooncake-conservation-edge {
+                position:absolute; top:0; height:100%; width:clamp(32px,6vw,104px); pointer-events:none;
+            }
         `;
         document.head.appendChild(style);
     }
 
-    function mooncakePlayConservationEffect(bar, itemHrid, kind, preview = null) {
-        // Keep the effect out of the game's clipped, animated progress layer.
-        // A single small canvas avoids separate filters, masks and animated
-        // layers for every highlight. Native text and hit targets stay intact.
-        const host = preview ? bar : bar.parentElement;
+    // One mirrored wing, one lettered crest and one minted coin. Paint the
+    // gradients and outlines just once, then move these small sprites together.
+    function mooncakeConservationArtwork(message, scale) {
+        function sprite(width, height, x, y) {
+            const canvas = document.createElement('canvas');
+            canvas.width = Math.ceil(width * scale);
+            canvas.height = Math.ceil(height * scale);
+            const c = canvas.getContext('2d', { willReadFrequently:true });
+            if (!c) return null;
+            c.scale(canvas.width / width, canvas.height / height);
+            c.translate(x, y);
+            c.lineJoin = 'round';
+            return c;
+        }
+        const wing = sprite(260, 168, 0, 94);
+        const crest = sprite(400, 192, 200, 96);
+        const coin = sprite(44, 44, 22, 22);
+        if (!wing || !crest || !coin) return null;
+        const blend = (gradient, ...colors) => {
+            colors.forEach((color, i) => gradient.addColorStop(i / (colors.length - 1), color));
+            return gradient;
+        };
+        const shape = (c, path, fill, stroke, width = 1) => {
+            const p = new Path2D(path);
+            if (fill) {
+                c.fillStyle = fill;
+                c.fill(p);
+            }
+            if (stroke) {
+                c.strokeStyle = stroke;
+                c.lineWidth = width;
+                c.stroke(p);
+            }
+        };
+        const gilt = c => blend(c.createLinearGradient(0, -40, 0, 43),
+            '#fffad2', '#ffb22e', '#fff7a6', '#d78021', '#ffea8d');
+        const edge = gilt(wing);
+        const jade = blend(wing.createLinearGradient(66, 30, 203, -45),
+            '#024872', '#00b9a5', '#4ffbc7', '#cffff1', '#fffecd');
+        const quills = [
+            'M62 17 Q121 23 154 53 Q122 57 68 41Z',
+            'M60 12 Q132 10 190 32 Q159 57 72 32Z',
+            'M62 5 C119 -9 164 15 221 4 Q192 45 75 24Z',
+            'M61 0 C130 -32 177 -3 238 -33 Q213 22 74 17Z',
+            'M58 -2 C105 -45 175 -18 246 -78 Q219 -2 70 9Z'
+        ];
+        for (const path of quills) {
+            shape(wing, path, jade, '#022934', 4);
+            shape(wing, path, null, '#d6ffdf', 1.4);
+        }
+        for (const path of [
+            'M80 23 Q123 36 148 51 Q107 46 80 23',
+            'M85 21 Q143 35 181 34 Q141 45 85 21',
+            'M80 13 Q168 23 210 11 Q170 33 80 13',
+            'M83 4 Q181 4 227 -23 Q183 12 83 4',
+            'M89 -4 Q190 -22 234 -62 Q194 -7 89 -4'
+        ]) shape(wing, path, '#038a8f99');
+        shape(wing, 'M58 7 C101 -55 170 -18 248 -83 C185 -11 117 -36 58 7Z', edge, '#7c480e', 1.6);
+        shape(wing, 'M65 17 Q123 -16 167 -15 Q125 -3 111 28Z', '#026768', edge, 2);
+        shape(wing, 'M85 20 Q127 2 157 4 Q116 28 101 32Z', '#17ddb4', '#ffed94', 1.8);
+        shape(wing, 'M111 -35 Q148 -45 180 -42 Q157 -29 111 -35', edge);
+        shape(wing, 'M130 -38 Q161 -54 190 -53 Q172 -44 130 -38', '#78ffdd');
+
+        const gold = gilt(crest);
+        const halo = blend(crest.createRadialGradient(0, 0, 24, 0, 0, 96),
+            '#0b304c', '#003c45e8', '#09dbac52', '#13ffce00');
+        crest.save();
+        crest.scale(2, 1);
+        crest.fillStyle = halo;
+        crest.fillRect(-100, -96, 200, 192);
+        crest.restore();
+        shape(crest, 'M-163 9 Q-88 -40 0 -42 Q88 -40 163 9 Q104 45 0 57 Q-104 45 -163 9Z',
+            blend(crest.createLinearGradient(0, -34, 0, 55), '#075552', '#033033', '#031832', '#085453'), gold, 2.5);
+        shape(crest, 'M-114 36 Q0 68 114 36 Q0 88 -114 36', gold);
+        shape(crest, 'M0 44 L13 55 L0 72 L-13 55Z', '#002737', gold, 2);
+        shape(crest, 'M0 48 L7 55 L0 66 L-7 55Z', '#41ffd1', '#c2ffea');
+        shape(crest, 'M0 48 L0 66 L-7 55Z', '#05b19b');
+        // A crescent cradling a four-point star above the saved item.
+        shape(crest, 'M-24 -80 Q0 -49 24 -80 C19 -44 -19 -44 -24 -80Z', gold, '#fff0a3', 1.4);
+        shape(crest, 'M0 -92 L4 -80 L15 -77 L4 -74 L0 -65 L-4 -74 L-15 -77 L-4 -80Z', '#ffe16b', '#fffade');
+        for (const side of [-1, 1]) {
+            crest.save();
+            crest.scale(side, 1);
+            shape(crest, 'M21 -59 Q60 -77 106 -50 Q65 -68 21 -59', gold);
+            shape(crest, 'M50 -56 L57 -60 L64 -56 L57 -52Z', '#ffffbe');
+            crest.restore();
+        }
+        crest.textBaseline = 'middle';
+        crest.textAlign = 'center';
+        const font = 'px Arial, "Microsoft YaHei", "PingFang SC", sans-serif';
+        crest.font = 'bold 24' + font;
+        const half = Math.max(104, Math.min(163, Math.ceil(crest.measureText(message.caption).width / 2) + 21));
+        const plaque = 'M-' + half + ' -53 H' + half + ' l17 17 -17 17 H-' + half + ' l-17 -17Z';
+        shape(crest, plaque, blend(crest.createLinearGradient(0, -53, 0, -19), '#1a8672', '#064746', '#022a34'), gold, 2);
+        for (const x of [-half, half]) {
+            shape(crest, 'M' + x + ' -44 l5 8 -5 8 -5 -8Z', '#ffdf69', '#fff9c9');
+        }
+        crest.fillStyle = '#e4fff2';
+        crest.fillText(message.caption, 0, -35, half * 2 - 28);
+        crest.save();
+        crest.transform(1, 0, -.13, 1, 0, 0);
+        crest.font = '900 46' + font;
+        const max = 258;
+        crest.strokeStyle = '#081731';
+        crest.lineWidth = 9;
+        crest.strokeText(message.headline, 0, 16, max);
+        crest.fillStyle = '#a4520e';
+        crest.fillText(message.headline, 0, 17, max);
+        crest.strokeStyle = '#fff7ac';
+        crest.lineWidth = 2;
+        crest.strokeText(message.headline, 0, 13, max);
+        crest.fillStyle = blend(crest.createLinearGradient(0, -7, 0, 35), '#fffdeb', '#fff597', '#ffbd21', '#ffed6d');
+        crest.fillText(message.headline, 0, 13, max);
+        crest.restore();
+
+        const rim = blend(coin.createLinearGradient(-9, -19, 7, 19), '#fffebb', '#ffa52c', '#ffe877', '#c2681a');
+        for (const r of [20, 16]) {
+            coin.beginPath();
+            coin.arc(0, 0, r, 0, Math.PI * 2);
+            coin.fillStyle = r === 20 ? rim : '#e78c16';
+            coin.fill();
+            coin.strokeStyle = r === 20 ? '#fff6ad' : '#ae5412';
+            coin.lineWidth = 1.5;
+            coin.stroke();
+        }
+        shape(coin, 'M0 -13 L4 -4 L12 0 L4 4 L0 13 L-4 4 L-12 0 L-4 -4Z', '#fff38e', '#fffbd9');
+        return { wing:wing.canvas, crest:crest.canvas, coin:coin.canvas };
+    }
+
+    // Full-height CSS radial gradients stall the first paint on some browsers.
+    // Bake a tiny soft light once and stretch copies into the two screen margins.
+    function mooncakeConservationEdges(sky) {
+        const stamp = document.createElement('canvas');
+        stamp.width = 32;
+        stamp.height = 128;
+        const ink = stamp.getContext('2d', { willReadFrequently:true });
+        if (!ink) return null;
+        for (const [width, height, center, glow] of [[32, 64, '#6fffea', '#19efba66'], [8, 55, '#fffdee', '#ffde74bb']]) {
+            ink.setTransform(width, 0, 0, height, 0, 64);
+            const gradient = ink.createRadialGradient(0, 0, 0, 0, 0, 1);
+            gradient.addColorStop(0, center);
+            gradient.addColorStop(.4, glow);
+            gradient.addColorStop(1, '#0cebb200');
+            ink.fillStyle = gradient;
+            ink.fillRect(0, -1, 1, 2);
+        }
+        const edges = [];
+        for (const side of ['left', 'right']) {
+            const canvas = stamp.cloneNode();
+            canvas.className = 'mooncake-conservation-edge';
+            canvas.style[side] = '0';
+            const ctx = canvas.getContext('2d', { willReadFrequently:true });
+            if (!ctx) continue;
+            if (side === 'right') ctx.setTransform(-1, 0, 0, 1, 32, 0);
+            edges.push(ctx);
+            sky.appendChild(canvas);
+        }
+        return t => {
+            const height = 18 + 185 * (1 - Math.exp(-t / 340));
+            for (const ctx of edges) {
+                ctx.clearRect(0, 0, 32, 128);
+                if (t >= 1250) continue;
+                ctx.globalAlpha = Math.min(1, t / 160, (1250 - t) / 940);
+                ctx.drawImage(stamp, 0, 58 - height * .5, 32, height);
+            }
+        };
+    }
+
+    function mooncakeConservationStar(c, x, y, r) {
+        c.beginPath();
+        for (let i = 0; i < 8; i++) {
+            const a = i * Math.PI / 4;
+            const d = i % 2 ? r * .38 : r;
+            c.lineTo(x + Math.cos(a) * d * .85, y + Math.sin(a) * d);
+        }
+        c.closePath();
+        c.fill();
+    }
+
+    // Measure once per effect. Keep the crest and flying coins above the
+    // game panel, while the two non-interactive edge lights stay full height.
+    function mooncakePlaceConservationBanner(band, banner, bar) {
+        const header = bar?.closest('[class*="Header_header"]') ||
+            document.querySelector('[class*="GamePage_headerPanel"] > [class*="Header_header"]');
+        const box = header?.getBoundingClientRect();
+        if (!box?.height || box.bottom <= 0 || box.top >= window.innerHeight) return;
+        const top = Math.max(0, box.top);
+        let height = Math.min(box.bottom, window.innerHeight) - top;
+        const viewport = window.innerWidth;
+        let center;
+        const right = header.querySelector('[class*="Header_rightHeader"]')?.getBoundingClientRect();
+        const end = right?.width ? Math.min(viewport, right.left) : viewport;
+        // On a wide header use the gap after the buffs. If they wrap above
+        // the action, keep the timer and stop button below the banner.
+        for (const selector of ['[class*="Header_communityBuffs"]', '[class*="Header_myActions"]']) {
+            const row = header.querySelector(selector)?.getBoundingClientRect();
+            if (!row?.width || end - row.right < 260) continue;
+            height = Math.min(height, (end - row.right) / 2.9);
+            const margin = Math.min(290, height * 1.45);
+            center = Math.max(row.right + margin, Math.min(viewport / 2, end - margin));
+            break;
+        }
+        if (center == null) {
+            center = viewport / 2;
+            const progress = header.querySelector('[class*="Header_progressBarAndButton"]')?.getBoundingClientRect();
+            if (progress?.height && progress.right > center - height * 1.3 && progress.top > top) {
+                height = Math.min(height, Math.max(72, progress.top - top));
+            }
+        }
+        band.style.top = top + 'px';
+        band.style.height = height + 'px';
+        banner.style.left = center / viewport * 100 + '%';
+        return height;
+    }
+
+    function mooncakeCreateConservationNotice(message, bar) {
+        const band = document.createElement('div');
+        band.className = 'mooncake-conservation-band mooncake-conservation-light';
+        band.setAttribute('aria-hidden', 'true');
+        // One small static image, with no extra animation loop, text layout
+        // or full-screen compositor layer on slower devices.
+        const note = document.createElement('canvas');
+        note.className = 'mooncake-conservation-note';
+        const height = mooncakePlaceConservationBanner(band, note, bar);
+        if (height) note.style.maxWidth = 'min(' + height * 2.8 + 'px, calc(100% - 12px))';
+        const scale = Math.min(2, window.devicePixelRatio || 1);
+        note.width = Math.round(216 * scale);
+        note.height = Math.round(58 * scale);
+        const ctx = note.getContext('2d', { willReadFrequently:true });
+        if (!ctx) return null;
+        ctx.scale(note.width / 216, note.height / 58);
+        const fill = ctx.createLinearGradient(0, 0, 0, 58);
+        fill.addColorStop(0, '#076154');
+        fill.addColorStop(1, '#092539');
+        ctx.fillStyle = fill;
+        ctx.strokeStyle = '#ffdf87';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        if (ctx.roundRect) ctx.roundRect(1, 1, 214, 56, 9);
+        else ctx.rect(1, 1, 214, 56);
+        ctx.fill();
+        ctx.stroke();
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.font = 'bold 14px Arial,"Microsoft YaHei",sans-serif';
+        ctx.fillStyle = '#ccffea';
+        ctx.fillText(message.caption, 108, 17, 188);
+        ctx.font = 'bold 22px Arial,"Microsoft YaHei",sans-serif';
+        ctx.fillStyle = '#ffdf78';
+        ctx.fillText(message.headline, 108, 40, 170);
+        for (const x of [15, 201]) mooncakeConservationStar(ctx, x, 36, 6);
+        band.appendChild(note);
+        return band;
+    }
+
+    function mooncakeCreateConservationSky(message, reduced, bar) {
+        const sky = document.createElement('div');
+        sky.className = 'mooncake-conservation-sky';
+        sky.setAttribute('aria-hidden', 'true');
+        const band = document.createElement('div');
+        band.className = 'mooncake-conservation-band';
+        const canvas = document.createElement('canvas');
+        canvas.className = 'mooncake-conservation-wings';
+        const height = mooncakePlaceConservationBanner(band, canvas, bar);
+        const width = Math.min(640, (height || 130) * 3.15, window.innerWidth * 1.12);
+        if (height) canvas.style.width = 'min(' + width + 'px,112%)';
+        band.appendChild(canvas);
+        sky.appendChild(band);
+        // Rasterize only the pixels needed for this header, with a ceiling on HiDPI screens.
+        const scale = Math.min(1.5, Math.max(.625, (window.devicePixelRatio || 1) * width / 640));
+        canvas.width = 8 * Math.round(80 * scale);
+        canvas.height = 3 * Math.round(80 * scale);
+        const ctx = canvas.getContext('2d', { willReadFrequently:true });
+        if (!ctx || typeof Path2D !== 'function') return null;
+        let art = null;
+        let drawEdges = reduced ? null : mooncakeConservationEdges(sky);
+        ctx.scale(canvas.width / 640, canvas.height / 240);
+        ctx.translate(320, 120);
+        const flash = ctx.createRadialGradient(0, 0, 0, 0, 0, 114);
+        flash.addColorStop(0, '#fffdec');
+        flash.addColorStop(.34, '#ffe98be6');
+        flash.addColorStop(.72, '#60ffd647');
+        flash.addColorStop(1, '#60ffd600');
+        const unit = x => Math.min(1, Math.max(0, x));
+        const coins = [[224, -68, 15, 140, 1050], [-186, -93, 21, 170, 1140],
+            [-249, -26, 15, 265, 930], [159, -93, 19, 310, 1170], [264, -16, 12, 405, 900]];
+        const lights = [[0,-77,14,255], [175,-35,11,430], [-149,10,15,550], [226,-57,15,680],
+            [-216,-47,14,820], [55,38,10,1030], [-102,-50,10,1320], [150,27,12,1510], [0,58,10,1690], [0,-77,12,1890]];
+        function draw(t) {
+            drawEdges?.(t);
+            if (t >= 1250) drawEdges = null;
+            // Let the action bar paint before rasterizing the lettering.
+            if (t === 0) return;
+            if (!art) {
+                art = mooncakeConservationArtwork(message, Math.max(1, scale));
+                if (!art) {
+                    sky.remove();
+                    return;
+                }
+            }
+            const fade = unit((t - 2170) / 480);
+            const enter = 1 - unit(1 - t / 360) ** 3;
+            const open = 1 - unit(1 - t / 475) ** 3;
+            const alpha = reduced ? 1 : unit(t / 120) * (1 - fade ** 2);
+            ctx.clearRect(-320, -120, 640, 240);
+            ctx.save();
+            ctx.translate(0, reduced ? 0 : (1 - enter) * 23 - fade * 19);
+            if (!reduced && t < 630) {
+                const f = t / 630;
+                ctx.save();
+                ctx.globalAlpha = (1 - f) ** 2;
+                ctx.scale(.25 + 2.5 * Math.sqrt(f), .15 + .89 * Math.sqrt(f));
+                ctx.fillStyle = flash;
+                ctx.fillRect(-114, -114, 228, 228);
+                ctx.strokeStyle = '#fff39c';
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                ctx.arc(0, 0, 102, 0, Math.PI * 2);
+                ctx.stroke();
+                ctx.restore();
+            }
+            for (const side of [-1, 1]) {
+                ctx.save();
+                ctx.scale(side, 1);
+                ctx.translate(72, 12);
+                ctx.rotate(reduced ? 0 : .46 * (1 - open) - .085 * Math.sin(Math.PI * unit(t / 580))
+                    + .038 * Math.sin((t - 580) / 220) - fade * .09);
+                ctx.scale(.15 + .85 * open, .55 + .45 * open);
+                ctx.drawImage(art.wing, -72, -106, 260, 168);
+                ctx.restore();
+            }
+            if (!reduced) {
+                // Each coin follows its own ballistic arc and spins edge-on.
+                for (const [reach, rise, radius, delay, duration] of coins) {
+                    const p = (t - delay) / duration;
+                    if (p <= 0 || p >= 1) continue;
+                    ctx.save();
+                    ctx.translate(reach * (.28 + .72 * p), rise * 4 * p * (1 - p) + 82 * p * p);
+                    ctx.rotate(p * 4 * Math.sign(reach));
+                    ctx.scale(.13 + .87 * Math.abs(Math.cos(p * 10)), 1);
+                    ctx.globalAlpha = unit((1 - p) * 3);
+                    ctx.drawImage(art.coin, -radius, -radius, radius * 2, radius * 2);
+                    ctx.restore();
+                }
+                for (let i = 0; i < 36; i++) {
+                    const p = (t - (i * 79 % 750)) / (890 + i % 5 * 156);
+                    if (p <= 0 || p >= 1) continue;
+                    const a = i * 2.4;
+                    const d = 1 - (1 - p) ** 3;
+                    const x = (132 + (i * 53 % 161)) * Math.cos(a) * d;
+                    const y = (101 * Math.sin(a) - 21) * d + p * p * 39;
+                    ctx.globalAlpha = Math.sin(p * Math.PI);
+                    ctx.fillStyle = i % 3 ? '#ffea87' : '#7fffe1';
+                    mooncakeConservationStar(ctx, x, y, 1.8 + i % 5);
+                }
+            }
+            ctx.save();
+            const pop = .43 + .57 * enter + .075 * Math.sin(Math.PI * unit(t / 420)) - fade * fade * .16;
+            ctx.scale(pop, pop);
+            ctx.globalAlpha = 1;
+            ctx.drawImage(art.crest, -200, -96, 400, 192);
+            ctx.restore();
+            if (!reduced) {
+                for (const [x, y, r, delay] of lights) {
+                    const p = (t - delay) / 490;
+                    if (p <= 0 || p >= 1) continue;
+                    const intensity = Math.sin(Math.PI * p);
+                    ctx.globalAlpha = intensity;
+                    ctx.fillStyle = '#ffcf37';
+                    mooncakeConservationStar(ctx, x, y, r * intensity * 1.35);
+                    ctx.fillStyle = '#fff';
+                    mooncakeConservationStar(ctx, x, y, r * intensity);
+                }
+            }
+            ctx.restore();
+            // Fade the combined image so the wings never show through the text.
+            if (alpha < 1) {
+                ctx.save();
+                ctx.globalCompositeOperation = 'destination-in';
+                ctx.globalAlpha = alpha;
+                ctx.fillRect(-320, -120, 640, 240);
+                ctx.restore();
+            }
+        }
+        return { sky, draw };
+    }
+
+    function mooncakeCreateConservationBar(bar, message, preview, reduced) {
+        if (!bar?.parentElement) return null;
         const rect = bar.getBoundingClientRect();
         const { width, height } = rect;
-        if (!host || width < 2 || height < 2) {
-            preview?.remove();
-            return;
-        }
+        if (width < 2 || height < 2) return null;
         const text = bar.querySelector('[class*="ProgressBar_text"]');
         const center = width / 2;
         let middle = preview ? 20 : 0;
@@ -13195,31 +13658,16 @@
         const base = layer.cloneNode();
         const ink = base.getContext('2d', { willReadFrequently:true });
         const ctx = layer.getContext('2d', { willReadFrequently:true });
-        if (!ctx || !ink) {
-            preview?.remove();
-            return;
-        }
+        if (!ctx || !ink) return null;
         layer.className = 'mooncake-conservation';
         layer.setAttribute('aria-hidden', 'true');
         for (const c of [ink, ctx]) c.scale(layer.width / width, layer.height / height);
 
         // Rasterize the fixed artwork and labels once. The clear gap is based
         // on the actual timer and mascot, including very narrow mobile bars.
-        const star = (c, x, y, r) => {
-            c.beginPath();
-            for (let i = 0; i < 8; i++) {
-                const a = i * Math.PI / 4;
-                const d = i % 2 ? r * .38 : r;
-                c.lineTo(x + Math.cos(a) * d * .85, y + Math.sin(a) * d);
-            }
-            c.closePath();
-            c.fill();
-        };
         ink.font = 'bold ' + size + 'px Arial, "Microsoft YaHei", sans-serif';
         ink.textBaseline = 'middle';
-        const name = getItemName(itemHrid);
-        const group = kind === 'catalyst' ? (isZH ? '催化剂' : 'Catalyst') :
-            itemHrid === '/items/mirror_of_protection' ? (isZH ? '保护镜' : 'Mirror') : (isZH ? '保护' : 'Protect');
+        const { name, group } = message;
         const pad = Math.round(size * .43);
         const fits = str => ink.measureText(str).width + pad <= available;
         const title = isZH ? '节用' : 'Saved!';
@@ -13249,7 +13697,7 @@
 
         if (withStar) {
             ink.fillStyle = '#ffd664';
-            star(ink, pad + size * .44, y, size * .55);
+            mooncakeConservationStar(ink, pad + size * .44, y, size * .55);
         }
         ink.fillStyle = '#fff1aa';
         ink.fillText(label, left, y + .5);
@@ -13270,24 +13718,9 @@
             shine.addColorStop(offset, color);
         }
 
-        const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-        const owner = mooncakeCharacterId;
-        const started = performance.now();
-        let last = -100;
-        const remove = () => (preview || layer).remove();
-        const timeout = setTimeout(remove, 1760);
-        const draw = now => {
-            const t = Math.max(0, now - started);
-            if (!layer.isConnected || !bar.isConnected || document.hidden || owner !== mooncakeCharacterId || t >= 1750) {
-                clearTimeout(timeout);
-                remove();
-                return;
-            }
-            if (!reduced) requestAnimationFrame(draw);
-            if (t - last < 30 || (last >= 1150 && t < 1340)) return;
-            last = t;
+        const draw = (t, duration) => {
             ctx.clearRect(0, 0, width, height);
-            const alpha = reduced ? 1 : Math.min(1, .35 + t / 160, (1750 - t) / 410);
+            const alpha = reduced ? 1 : Math.min(1, .35 + t / 160, (duration - t) / 410);
             ctx.globalAlpha = alpha;
             ctx.drawImage(base, 0, 0, width, height);
             if (reduced) return;
@@ -13311,25 +13744,89 @@
                 if (phase <= 0 || phase >= 1) continue;
                 const intensity = Math.sin(phase * Math.PI);
                 ctx.globalAlpha = alpha * intensity;
-                star(ctx, spark.x, spark.y - phase * 3, spark.radius * intensity);
+                mooncakeConservationStar(ctx, spark.x, spark.y - phase * 3, spark.radius * intensity);
             }
         };
-        host.querySelector(':scope > .mooncake-conservation')?.remove();
-        host.appendChild(layer);
+        return { layer, draw };
+    }
+
+    function mooncakePlayConservationEffect(bar, itemHrid, kind, preview = null, level = 0) {
+        const mode = mooncakeGetConservationMode();
+        if (mode === 'off' || (mode === 'bar' && !bar)) {
+            preview?.remove();
+            return;
+        }
+        const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        const message = mooncakeConservationMessage(itemHrid, kind, level, mode === 'bar');
+        const strip = mooncakeCreateConservationBar(bar, message, preview, reduced);
+        const notice = mode === 'light' ? mooncakeCreateConservationNotice(message, bar) : null;
+        let wings = mode === 'full' ? mooncakeCreateConservationSky(message, reduced, bar) : null;
+        // The final action can finish before the frame arrives. Its confirmed
+        // saving still gets a banner even if the game has removed the bar.
+        const host = preview ? bar : strip ? bar.parentElement : document.body;
+        if (!host || (!strip && !wings && !notice)) {
+            preview?.remove();
+            return;
+        }
+        mooncakeStopConservationEffect?.();
+        const owner = mooncakeCharacterId;
+        const duration = mode === 'bar' ? 1750 : mode === 'light' ? 2400 : strip ? 3300 : 2650;
+        const started = performance.now();
+        let last = -100, frame = 0;
+        const remove = () => {
+            clearTimeout(timeout);
+            cancelAnimationFrame(frame);
+            document.removeEventListener('visibilitychange', remove);
+            wings?.sky.remove();
+            notice?.remove();
+            (preview || strip?.layer)?.remove();
+            if (mooncakeStopConservationEffect === remove) mooncakeStopConservationEffect = null;
+        };
+        const timeout = setTimeout(remove, duration + 10);
+        mooncakeStopConservationEffect = remove;
+        document.addEventListener('visibilitychange', remove);
+        const draw = now => {
+            const t = Math.max(0, now - started);
+            if ((strip && (!strip.layer.isConnected || !bar.isConnected)) || document.hidden ||
+                owner !== mooncakeCharacterId || (!preview && config.features.conservationEffect === false) || t >= duration) {
+                remove();
+                return;
+            }
+            if (!reduced && (strip || wings)) frame = requestAnimationFrame(draw);
+            if (t - last < (wings && t < 550 ? 15 : 30)) return;
+            if (strip && (last < 1150 || t >= duration - 410)) strip.draw(t, duration);
+            last = t;
+            if (!wings) return;
+            if (t >= 2650 || !wings.sky.isConnected) {
+                wings.sky.remove();
+                wings = null;
+                return;
+            }
+            try {
+                wings.draw(reduced ? 1000 : t);
+            } catch (error) {
+                wings.sky.remove();
+                wings = null;
+                console.warn('[MoonCake] Conservation banner unavailable', error);
+            }
+        };
+        // Mount outside the game's clipped progress layer, in one DOM update.
+        host.append(...[strip?.layer, notice, wings?.sky].filter(Boolean));
         draw(started);
     }
 
-    function mooncakeScheduleConservationEffect(itemHrid, kind) {
+    function mooncakeScheduleConservationEffect(itemHrid, kind, level = 0) {
         const owner = mooncakeCharacterId;
         const started = performance.now();
-        requestAnimationFrame(() => {
+        cancelAnimationFrame(mooncakeConservationFrame);
+        mooncakeConservationFrame = requestAnimationFrame(() => {
+            mooncakeConservationFrame = 0;
             if (document.hidden || owner !== mooncakeCharacterId || config.features.conservationEffect === false ||
                 performance.now() - started > 500) return;
             const selector = '[class*="Header_currentAction"] [class*="Header_progressBarContainer"] > [class*="ProgressBar_progressBar"]';
             const bar = [...document.querySelectorAll(selector)].find(mooncakeIsVisibleElement);
-            if (!bar) return;
             mooncakeEnsureConservationStyle();
-            mooncakePlayConservationEffect(bar, itemHrid, kind);
+            mooncakePlayConservationEffect(bar, itemHrid, kind, null, level);
         });
     }
 
@@ -15620,156 +16117,158 @@
     // 解析掉落记录
     // ======================
 
+    // Server replies and the optional local-history view can have different
+    // lengths and orders. Only keep the currently displayed packet in memory.
+    const mooncakeLootSource = { owner: null, epoch: 0, version: 0, rows: new Map(), frame: 0 };
+
+    function mooncakeLootRows() {
+        if (mooncakeLootSource.owner !== mooncakeCharacterId) {
+            mooncakeLootSource.owner = mooncakeCharacterId;
+            mooncakeLootSource.epoch++;
+            mooncakeLootSource.rows.clear();
+        }
+        return mooncakeLootSource.rows;
+    }
+
+    function mooncakeReadLootHash(hash) {
+        if (typeof hash !== 'string') return null;
+        const match = hash.match(/^([^:]+)::\/item_locations\/inventory::(\/items\/[\w-]+)::(\d+)$/);
+        if (!match || match[1] !== mooncakeCharacterId || Number(match[3]) > 20) return null;
+        return { hrid: match[2], level: Number(match[3]) };
+    }
+
+    function mooncakeIndexLootRecords(records) {
+        if (!Array.isArray(records) || !mooncakeCharacterId) return;
+        const previous = mooncakeLootRows();
+        const next = new Map();
+        for (const record of records) {
+            if (record?.actionHrid !== '/actions/enhancing/enhance') continue;
+            const primary = mooncakeReadLootHash(record.primaryItemHash);
+            const secondary = mooncakeReadLootHash(record.secondaryItemHash);
+            const start = Date.parse(record.startTime);
+            const active = Number(record.totalActiveMillis);
+            const duration = (active > 0 ? active : Date.parse(record.endTime) - start) / 1000;
+            if (!primary || !Object.hasOwn(record, 'secondaryItemHash') ||
+                (record.secondaryItemHash != null && record.secondaryItemHash !== '' && !secondary) ||
+                !Number.isSafeInteger(record.actionCount) || record.actionCount <= 0 ||
+                !Number.isFinite(start) || !Number.isFinite(duration) || duration < 0) continue;
+
+            const drops = {};
+            let total = 0;
+            for (const [key, count] of Object.entries(record.drops || {})) {
+                const [hrid, level, extra] = key.split('::');
+                if (hrid !== primary.hrid) continue;
+                if (extra !== undefined || !/^(?:[0-9]|1\d|20)$/.test(level) || !Number.isSafeInteger(count) || count < 0) {
+                    total = -1;
+                    break;
+                }
+                if (count) drops[level] = count;
+                total += count;
+            }
+            if (total !== record.actionCount) continue;
+
+            // Use the client's own date formatting. Avoid parsing an ambiguous
+            // localized month/day order or relying on the native row number.
+            const stamp = new Date(start).toLocaleString();
+            let bucket = next.get(stamp);
+            if (!bucket) next.set(stamp, bucket = { entries: new Map(), fingerprint: '' });
+            const key = [primary.hrid, primary.level, record.actionCount].join(':');
+            // Two identical visible keys within a second are unsafe to pair.
+            bucket.entries.set(key, bucket.entries.has(key) ? null : {
+                rawRecord: record, duration, drops,
+                protectionHrid: secondary?.hrid ?? null, protectionLevel: secondary?.level ?? null
+            });
+            bucket.fingerprint += JSON.stringify([record.characterActionId, record.startTime, record.endTime, key, duration,
+                record.secondaryItemHash, drops]);
+        }
+        let changed = previous.size !== next.size;
+        for (const [stamp, bucket] of next) {
+            const old = previous.get(stamp);
+            bucket.revision = old?.fingerprint === bucket.fingerprint ? old.revision : ++mooncakeLootSource.version;
+            changed ||= bucket.revision !== old?.revision;
+        }
+        mooncakeLootSource.rows = next;
+
+        // React can change just the count text in an existing row. Reuse the
+        // ordinary signature check and coalesce rapid replies into one pass.
+        if (changed && !mooncakeLootSource.frame && getLootLogContainer()) {
+            mooncakeLootSource.frame = requestAnimationFrame(() => {
+                mooncakeLootSource.frame = 0;
+                processLootLogs();
+            });
+        }
+    }
+
+    function mooncakeLootStartText(lootElement) {
+        for (const child of lootElement.children || []) {
+            const match = child.textContent?.match(/^\s*(?:#\d+\s*)?(?:开始时间|Start Time)\s*[:：]\s*(.+)/i);
+            if (match) return match[1].trim();
+        }
+        return '';
+    }
+
+    function mooncakeLootRawSignature(lootElement) {
+        const stamp = mooncakeLootStartText(lootElement);
+        const bucket = mooncakeLootRows().get(stamp);
+        return [stamp && mooncakeLootSource.epoch + ':' + stamp, bucket?.revision || 0];
+    }
+
+    function mooncakeLootDuration(lootElement) {
+        for (const child of lootElement.children || []) {
+            const text = child.textContent || '';
+            if (!/^\s*(?:持续时间|Duration)\s*[:：]/i.test(text)) continue;
+            const units = { y: 31536000, d: 86400, h: 3600, m: 60, s: 1, 秒: 1 };
+            let seconds = 0;
+            for (const [, n, unit] of text.split('⏱')[0].matchAll(/(\d+)\s*([ydhms秒])/g)) {
+                seconds += Number(n) * units[unit];
+            }
+            return seconds;
+        }
+        return 0;
+    }
+
     function parseEnhancementLoot(lootElement) {
-        // 获取标题信息
-        const titleSpan = lootElement.querySelector('div > span:not(.loot-log-index)');
-        if (!titleSpan) return null;
+        const title = lootElement.querySelector('div > span:not(.loot-log-index)')?.textContent || '';
+        const match = title.match(/(?:强化|Enhancing)\s*-\s*(.+?)\s*\(([\d,，.\sKMBT]+)\)\s*$/i);
+        if (!match) return null;
+        const enhanceCount = mooncakeParseLootQuantity(match[2]);
+        if (!Number.isSafeInteger(enhanceCount) || enhanceCount < 1) return null;
 
-        const titleText = titleSpan.textContent;
-
-        // 检查是否是强化行动
-        if (!titleText.includes('强化') && !titleText.toLowerCase().includes('enhancing')) {
-            return null;
-        }
-
-        // 解析强化次数：格式如 "强化 - 星空针(104)" 或 "Enhancing - Celestial Needle (104)"
-        const countMatch = titleText.match(/\((\d+)\)\s*$/);
-        if (!countMatch) return null;
-        const enhanceCount = parseInt(countMatch[1]);
-
-        // 解析持续时间
-        let duration = 0;
-
-        // 尝试从专门的持续时间元素中获取
-        const durationElement = lootElement.querySelector('div');
-        if (durationElement) {
-            // 查找包含"持续时间:"的div
-            let durationText = '';
-            const divs = lootElement.querySelectorAll('div');
-            for (const div of divs) {
-                if (div.textContent.includes('持续时间:')) {
-                    durationText = div.textContent;
-                    break;
-                }
-            }
-
-            if (durationText) {
-                // 解析完整格式：2h 10m 26s
-                const hoursMatch = durationText.match(/(\d+)\s*h/);
-                const minutesMatch = durationText.match(/(\d+)\s*m/);
-                const secondsMatch = durationText.match(/(\d+)\s*s/);
-
-                const hours = hoursMatch ? parseInt(hoursMatch[1]) : 0;
-                const minutes = minutesMatch ? parseInt(minutesMatch[1]) : 0;
-                const seconds = secondsMatch ? parseInt(secondsMatch[1]) : 0;
-
-                duration = hours * 3600 + minutes * 60 + seconds;
-            } else {
-                // 尝试从标题文本中获取
-                const durationMatch = titleText.match(/持续时间:\s*(\d+)\s*秒/);
-                if (!durationMatch) {
-                    // 尝试匹配其他格式
-                    const durationMatch2 = titleText.match(/(\d+)\s*秒/);
-                    if (durationMatch2) {
-                        duration = parseInt(durationMatch2[1]);
-                    }
-                } else {
-                    duration = parseInt(durationMatch[1]);
-                }
-            }
-        }
-
-        // 解析物品名称 - 同时尝试中英文格式
-        let itemName = null;
-
-        // 尝试中文格式
-        const zhMatch = titleText.match(/强化\s*-\s*(.+?)\s*\(\d+\)\s*$/);
-        if (zhMatch) {
-            itemName = zhMatch[1].trim();
-        }
-
-        // 如果中文没匹配到，尝试英文格式
-        if (!itemName) {
-            const enMatch = titleText.match(/Enhancing\s*-\s*(.+?)\s*\(\d+\)\s*$/i);
-            if (enMatch) {
-                itemName = enMatch[1].trim();
-            }
-        }
-
-        if (!itemName) return null;
-
-        // 收藏星标可能出现在强化等级之后，必须先去标记再识别起始强化等级。
-        const normalizedItemName = mooncakeNormalizeEnhancementLootItemName(itemName);
-        const startLevelMatch = normalizedItemName.match(/\s*\+(\d+)\s*$/);
-        const startLevel = startLevelMatch ? parseInt(startLevelMatch[1], 10) : 0;
-        itemName = normalizedItemName.replace(/\s*\+\d+\s*$/, '').trim();
-
-        // 获取物品HRID（支持中英文，自动去掉强化等级）。
-        // 如果标题本地化或包含未知标记，使用掉落物图标作为可靠兜底。
+        const normalized = mooncakeNormalizeEnhancementLootItemName(match[1]);
+        const startLevel = Number(normalized.match(/\+(\d+)$/)?.[1] || 0);
+        const itemName = normalized.replace(/\s*\+\d+$/, '').trim();
         let itemHrid = getItemHrid(itemName);
+        let containers;
+        const items = () => containers ??= lootElement.querySelector('[class*="LootLogPanel_itemDrops"]')
+            ?.querySelectorAll?.('[class*="Item_itemContainer"]') || [];
         if (!itemHrid) {
-            const candidateContainers = lootElement.querySelectorAll('.Item_itemContainer__x7kH1');
-            for (const container of candidateContainers) {
-                const href = container.querySelector('svg use')?.getAttribute('href') || '';
-                const itemId = href.match(/#([^#]+)$/)?.[1]?.trim();
-                const candidateHrid = itemId ? `/items/${itemId}` : '';
-                if (candidateHrid && mooncakeIsEnhanceableItem(candidateHrid)) {
-                    itemHrid = candidateHrid;
+            for (const container of items()) {
+                const hrid = mooncakeGetLootItemHrid(container);
+                if (hrid && mooncakeIsEnhanceableItem(hrid)) {
+                    itemHrid = hrid;
                     break;
                 }
             }
         }
-        if (!itemHrid) {
-            return null;
-        }
+        if (!itemHrid) return null;
 
-        // 解析各等级掉落
+        const parsed = { itemName, itemHrid, enhanceCount, startLevel };
+        const bucket = mooncakeLootRows().get(mooncakeLootStartText(lootElement));
+        const raw = bucket?.entries.get([itemHrid, startLevel, enhanceCount].join(':'));
+        if (raw) return { ...parsed, ...raw };
+
+        // Without an unambiguous raw match, count only this equipment's
+        // native stacks. Crates, essence and plugin icons are not outcomes.
         const drops = {};
-        const itemContainers = lootElement.querySelectorAll('.Item_itemContainer__x7kH1');
-
-        for (const container of itemContainers) {
-            const countDiv = container.querySelector('.Item_count__1HVvv');
-            const levelDiv = container.querySelector('.Item_enhancementLevel__19g-e');
-
-            if (countDiv) {
-                const count = parseInt(countDiv.textContent) || 0;
-                let level = 0;
-
-                if (levelDiv) {
-                    const levelMatch = levelDiv.textContent.match(/\+(\d+)/);
-                    level = levelMatch ? parseInt(levelMatch[1]) : 0;
-                }
-
-                // 检查是否是强化精华（排除它）
-                const itemIcon = container.querySelector('svg use');
-                if (itemIcon) {
-                    const href = itemIcon.getAttribute('href') || '';
-                    if (href.includes('enhancing_essence')) {
-                        continue; // 跳过强化精华
-                    }
-                }
-
-                // 检查是否是工匠匣（排除它）
-                const svg = container.querySelector('svg[aria-label]');
-                if (svg) {
-                    const ariaLabel = svg.getAttribute('aria-label') || '';
-                    if (ariaLabel.includes('工匠匣') || ariaLabel.includes('craftsman')) {
-                        continue; // 跳过工匠匣
-                    }
-                }
-
-                drops[level] = (drops[level] || 0) + count;
-            }
+        for (const container of items()) {
+            if (mooncakeGetLootItemHrid(container) !== itemHrid) continue;
+            const count = mooncakeParseLootQuantity(container.querySelector('[class*="Item_count"]')?.textContent);
+            if (!(count > 0)) continue;
+            const level = mooncakeGetLootItemEnhancementLevel(container);
+            drops[level] = (drops[level] || 0) + count;
         }
-
-        return {
-            itemName,
-            itemHrid,
-            enhanceCount,
-            startLevel,
-            duration,
-            drops
-        };
+        return { ...parsed, drops, duration: mooncakeLootDuration(lootElement),
+            rawRecord: null, protectionHrid: null, protectionLevel: null };
     }
 
     // Loot records compact large stacks (for example "1.25K").  parseInt turns
@@ -16230,20 +16729,6 @@
         }
     }
 
-    function hasSuperEnhanceGap(drops, protectAt) {
-        if (!protectAt || protectAt < 2) return false;
-        let missingStreak = 0;
-        for (let level = 1; level < protectAt; level++) {
-            if ((drops[level] || 0) > 0) {
-                missingStreak = 0;
-                continue;
-            }
-            missingStreak += 1;
-            if (missingStreak >= 2) return true;
-        }
-        return false;
-    }
-
     function getExpectedTotalCostToLevel(itemHrid, level, marketData) {
         if (!level || level <= 0) return 0;
         const strategy = findBestProtectLevel(itemHrid, level, marketData);
@@ -16252,15 +16737,6 @@
         return Number.isFinite(Number(strategy?.totalCost)) && strategy.totalCost > 0
             ? strategy.totalCost
             : null;
-    }
-
-    function applySuperEnhanceFailurePadding(drops, startLevel) {
-        const padded = { ...drops };
-        const cap = Math.max(0, Math.min(Math.floor(startLevel), 20));
-        for (let level = 0; level <= cap; level++) {
-            padded[level] = (padded[level] || 0) + 1;
-        }
-        return padded;
     }
 
     function mooncakeFormatAlchemyMissingItems(items) {
@@ -16458,59 +16934,91 @@
 
     }
 
-    /**
-     * 计算实际保护次数
-     *
-     * 算法说明
-     * 1. 从保护等级x开始，累加x, x+2, x+4...的掉落次数
-     * 2. 每件成功成品都会正常经过一次保护位，因此扣除对应的正常通过次数
-     *    这里“奇数位置”是指：从protectAt开始数，第1个、第2个..等级
-     *    例如 protectAt=5, targetLevel=7:
-     *    需要累加 +5 和 +7 的次数
-     *    成功时减去（因为成功到达+7需要经过+5和+7这两个保护点各一次成功）
-     *
-     * @param {Object} drops - 各等级掉落数据{0: 46, 1: 27, 2: 12, ...}
-     * @param {number} protectAt - 保护起始等级
-     * @param {number} targetLevel - 目标等级
-     * @param {number} successCount - 成功到达目标的成品数量
-     * @param {number|number[]} startLevel - 记录开始时的强化等级；多件模式传入每件成品对应的起始等级
-     * @returns {number} 实际保护次数
-     */
-    function getActualProtectionInference(drops, protectAt, targetLevel, successCount = 0, startLevel = 0) {
-        if (!protectAt || protectAt < 1) return 0;
-        let rawProtectCount = 0;
-        const parity = protectAt % 2;
-        for (let level = protectAt; level <= targetLevel; level++) {
-            if (level % 2 !== parity) continue;
-            rawProtectCount += (drops[level] || 0);
+    // F(level) counts p, p+2, ... up to level. For ordinary +1/-1 paths
+    // triggers = visits + F(start) - F(end). A +2 jump can skip a visit.
+    // Unknown ends and blessings cannot be reconstructed from the histogram.
+    function getActualProtectionInference(data, protectAt, endLevel, pieces = 1) {
+        const { drops, startLevel, enhanceCount } = data;
+        if (enhanceCount === 1) return startLevel >= 2 && drops[startLevel - 1] === 1 ? 1 : 0;
+        if (protectAt < 2) return 0;
+        const passes = level => Math.max(0, Math.floor((level - protectAt) / 2) + 1);
+        let visits = 0, possible = 0;
+        for (let i = protectAt - 1; i <= 20; i++) {
+            const count = drops[i] || 0;
+            possible += count;
+            if ((i - protectAt) % 2 === 0) visits += count;
         }
+        // Unknown final levels must still occur in the recorded drops.
+        // Each protected failure loses one level, a success gains at most two.
+        const end = endLevel ?? Number(Object.keys(drops)[0] || 0);
+        const inferred = visits + pieces * (passes(startLevel) - passes(end));
+        const limit = Math.floor((2 * enhanceCount + pieces * (startLevel - end)) / 3);
+        return Math.max(0, Math.min(possible, inferred, limit));
+    }
 
-        const completedCount = Math.max(0, Math.floor(Number(successCount) || 0));
-        const countProtectedPasses = (start) => {
-            const normalizedStartLevel = Math.max(0, Math.floor(Number(start) || 0));
-            let count = 0;
-            for (let level = protectAt; level <= targetLevel; level++) {
-                if (level % 2 !== parity || level <= normalizedStartLevel) continue;
-                count++;
-            }
-            return count;
-        };
-        const primaryStartLevel = Array.isArray(startLevel) ? startLevel[0] : startLevel;
-        const normalizedStartLevel = Math.max(0, Math.floor(Number(primaryStartLevel) || 0));
-        const passCountPerItem = countProtectedPasses(normalizedStartLevel);
-        const completedStartLevels = Array.isArray(startLevel)
-            ? startLevel.slice(0, completedCount)
-            : null;
-        const successfulPassCount = completedStartLevels
-            ? completedStartLevels.reduce((sum, level) => sum + countProtectedPasses(level), 0)
-            : passCountPerItem * completedCount;
+    // Historical spend and present-day expectation are separate. A recorded
+    // material with no offer must never be silently repriced as a cheaper one.
+    function mooncakeLootEconomics(data, config, marketData, options = {}) {
+        const { itemHrid, startLevel, enhanceCount, rawRecord, drops } = data;
+        const ledger = options.ledger !== undefined ? options.ledger : rawRecord ? mooncakeLootLedgerFor(rawRecord) : null;
+        const target = config.targetLevel;
+        const strategy = findBestProtectLevel(itemHrid, target, marketData);
+        if (!strategy) return null;
+        const noProtection = !!rawRecord && !data.protectionHrid;
+        const protectionHrid = rawRecord ? data.protectionHrid : strategy.protectionItemHrid ||
+            (config.protectAt != null && config.protectAt < target ? mooncakeGetProtectionQuotes(itemHrid, marketData)[0]?.hrid : null);
+        const level = data.protectionLevel || 0;
+        const unit = !rawRecord ? strategy.minProtectCost : noProtection ? 0 :
+            level ? mooncakeGetPositivePrice(marketData?.marketData?.[protectionHrid]?.[level]?.a)
+                : mooncakeGetMarketAskPrice(protectionHrid, marketData);
+        const autoProtect = noProtection ? target : ledger?.protectAt || strategy.protectAt;
+        const protectAt = noProtection ? target : config.protectAt ?? autoProtect;
+        const pieces = options.pieces ?? 1;
+        const validDrops = !!rawRecord || Object.values(drops).reduce((n, count) => n + count, 0) === enhanceCount;
+        const observedEnd = ledger?.endLevel ?? (validDrops && enhanceCount === 1 ? Number(Object.keys(drops)[0]) : null);
+        const end = observedEnd ?? (drops[options.nextStart] ? options.nextStart : config.success ? target : null);
+        const covered = ledger?.covered || 0;
+        const complete = noProtection || !!ledger?.complete;
+        const saved = ledger?.saved || 0;
+        let triggered = ledger?.triggered || 0;
+        if (!complete) {
+            const estimate = getActualProtectionInference(data, protectAt, end, pieces);
+            // A missed tick can account for at most one additional protection.
+            triggered = validDrops ? Math.min(triggered + enhanceCount - covered, Math.max(triggered, estimate)) : null;
+        }
+        const actualProtectCount = triggered == null ? null : triggered - saved;
+        const actualMaterialCost = strategy.perActionCost * enhanceCount;
+        const actualProtectCost = actualProtectCount == null || (actualProtectCount && !(unit > 0)) ? null : actualProtectCount * unit;
+        const actualTotalCost = actualProtectCost == null ? null : actualMaterialCost + actualProtectCost;
+
+        const sim = target > startLevel
+            ? Enhancelate(itemHrid, target, Math.min(protectAt, target), null, startLevel)
+            : { actions: 0, protectCount: 0 };
+        const expectedProtectCount = noProtection ? 0 : mooncakeProtectionConsumption(sim.protectCount, protectionHrid);
+        const expectedProtectCost = expectedProtectCount > 0 && !(unit > 0) ? null : expectedProtectCount * unit;
+        const expectedMaterialCost = strategy.perActionCost * sim.actions;
+        const expectedTotalCost = expectedProtectCost == null ? null : expectedMaterialCost + expectedProtectCost;
         return {
-            rawProtectCount,
-            passCountPerItem,
-            successfulPassCount,
-            inferredCount: rawProtectCount - successfulPassCount
+            protectionHrid, level, unit, protectAt, autoProtect, noProtection, observedEnd, covered, complete,
+            saved, triggered, actualProtectCount, actualMaterialCost, actualProtectCost, actualTotalCost,
+            expectedActions: sim.actions, expectedProtectCount, expectedMaterialCost, expectedProtectCost, expectedTotalCost
         };
     }
+
+    function mooncakeLootProtectionText(cost) {
+        if (cost.noProtection) return isZH ? '未选保护' : 'No protection';
+        const { complete, covered, triggered, actualProtectCount, saved } = cost;
+        if (actualProtectCount == null) return isZH ? '掉落数量不完整' : 'Incomplete drops';
+        const savedText = complete ? saved : saved && covered ? '≥' + saved : '—';
+        if (isZH) return (complete ? '触发 ' + triggered + ' · 实扣 ' : '估扣 ') + actualProtectCount + ' · 节用 ' + savedText;
+        return (complete ? 'Triggered ' + triggered + ' · Used ' : 'Est. used ') + actualProtectCount + ' · Saved ' + savedText;
+    }
+
+    function mooncakeLootProtectionName(cost) {
+        if (!cost.protectionHrid) return cost.noProtection ? (isZH ? '未选保护' : 'None') : '—';
+        return (getItemName(cost.protectionHrid) || cost.protectionHrid) + (cost.level ? ' +' + cost.level : '');
+    }
+
 
     // ======================
     // 格式化数据
@@ -16529,31 +17037,23 @@
     const lootConfigs = new WeakMap();
 
     function displayEnhancementInfo(lootElement, parsedData, analysisResult, marketData, customConfig = null) {
-        const { itemHrid, enhanceCount, drops, startLevel } = parsedData;
-        const baseItemPrice = Number(mooncakeResolveGenericBaseItemPrice(itemHrid, marketData)?.price) || 0;
-
-        // 获取或初始化配置
-        let config = customConfig || lootConfigs.get(lootElement);
-        if (!config) {
-            const preferenceLevels = getGlobalPreferenceLevels();
-            const preferredAnalysis = applyPreferredTarget(analysisResult, preferenceLevels);
-            config = {
-                targetLevel: preferredAnalysis.targetLevel,
-                success: preferredAnalysis.success,
-                protectAt: null,
-                hasCustomTarget: false,
-                hasCustomSuccess: false
-            };
-            lootConfigs.set(lootElement, config);
+        const { itemHrid, startLevel, rawRecord } = parsedData;
+        const preferred = applyPreferredTarget(analysisResult, getGlobalPreferenceLevels());
+        const ledger = rawRecord ? mooncakeLootLedgerFor(rawRecord) : null;
+        const config = customConfig || lootConfigs.get(lootElement) || { protectAt: null };
+        const suggested = ledger?.targetLevel || Math.max(startLevel + 1, preferred.targetLevel);
+        const targetLevel = config.targetLevel = Math.min(20, Math.max(1, config.hasCustomTarget ? config.targetLevel : suggested));
+        if (!config.hasCustomSuccess) {
+            config.success = ledger?.endLevel != null ? ledger.endLevel >= targetLevel :
+                config.hasCustomTarget || ledger?.targetLevel ? analysisResult.maxLevel >= targetLevel :
+                preferred.success && analysisResult.maxLevel >= targetLevel;
         }
-
-        const preferredAnalysis = applyPreferredTarget(analysisResult, getGlobalPreferenceLevels());
-        const targetLevel = config.hasCustomTarget ? config.targetLevel : preferredAnalysis.targetLevel;
-        const success = config.hasCustomSuccess ? config.success : preferredAnalysis.success;
-        if (!config.hasCustomTarget) config.targetLevel = targetLevel;
-        if (!config.hasCustomSuccess) config.success = success;
-
-        const prewarm = mooncakeEnsureEnhancementRoutePrewarm(itemHrid, Math.max(targetLevel, analysisResult.maxLevel), {
+        const success = config.success;
+        config.record = rawRecord;
+        lootConfigs.set(lootElement, config);
+        const entry = { parsedData, config };
+        if (selectedEnhancements.has(lootElement)) selectedEnhancements.set(lootElement, entry);
+        const prewarm = mooncakeEnsureEnhancementRoutePrewarm(itemHrid, Math.max(targetLevel, analysisResult.maxLevel, startLevel), {
             startLevel, priority: 'background'
         });
         if (!prewarm.ready) {
@@ -16583,161 +17083,78 @@
         lootElement.querySelector('.enhancement-loot-tracker-pending')?.remove();
         if (prewarm.success === false) return;
 
-        // 获取最佳强化策略
-        const bestStrategy = findBestProtectLevel(itemHrid, targetLevel, marketData);
-        if (!bestStrategy) {
+        const cost = mooncakeLootEconomics(parsedData, config, marketData, { ledger });
+        const info = lootElement.querySelector('.enhancement-loot-tracker-info');
+        const wasOpen = info && info.style.display !== 'none';
+        const titleSpan = lootElement.querySelector('div > span:not(.loot-log-index)');
+        if (!cost || !titleSpan) {
+            // A lost market quote must not leave the preceding price on screen.
+            resetReusedLootLogElement(lootElement);
+            lootConfigs.set(lootElement, config);
+            if (titleSpan) {
+                const warning = document.createElement('span');
+                warning.className = 'enhancement-title-info';
+                const confirmed = ledger?.complete ? mooncakeLootProtectionText({ ...ledger, actualProtectCount: ledger.consumed }) + ' · ' : '';
+                warning.textContent = '　' + confirmed + (isZH ? '报价不足，暂无法估算' : 'Missing quotes');
+                titleSpan.after(warning);
+            }
             return;
         }
-
-        // 使用用户自定义保护等级或最佳保护等级
-        const protectAt = config.protectAt !== null
-            ? Math.min(config.protectAt, targetLevel)
-            : bestStrategy.protectAt;
-
-        const maxLevel = analysisResult.maxLevel;
-        const hasZeroDrop = (drops[0] || 0) > 0;
-        const superMinLevel = getSuperEnhanceMinLevel();
-        let isSuperEnhance = false;
-        let superSuccess = false;
-        let superTargetLevel = targetLevel;
-        if (startLevel > 0 && startLevel >= superMinLevel) {
-            if (!hasZeroDrop) {
-                isSuperEnhance = true;
-                superSuccess = true;
-                superTargetLevel = maxLevel;
-            } else if (hasSuperEnhanceGap(drops, protectAt)) {
-                isSuperEnhance = true;
-                superSuccess = false;
-                superTargetLevel = 0;
-            }
-        }
-
-        // 重新计算使用用户选择的保护等级的期望值
-        const sim = Enhancelate(itemHrid, targetLevel, protectAt, null, startLevel);
-        const expectedMaterialCost = bestStrategy.perActionCost * sim.actions;
-        const expectedProtectCount = mooncakeProtectionConsumption(sim.protectCount, bestStrategy.protectionItemHrid);
-        const expectedProtectCost = bestStrategy.minProtectCost * expectedProtectCount;
-        const expectedTotalCost = expectedMaterialCost + expectedProtectCost;
-
-        // 计算实际消耗
-        const actualMaterialCost = bestStrategy.perActionCost * enhanceCount;
-        const actualProtectTargetLevel = isSuperEnhance ? maxLevel : targetLevel;
-        const actualProtectSuccess = isSuperEnhance ? superSuccess : success;
-        const dropsForProtect = isSuperEnhance && startLevel > 0
-            ? applySuperEnhanceFailurePadding(drops, startLevel)
-            : drops;
-        const actualProtectionInference = getActualProtectionInference(
-            dropsForProtect,
-            protectAt,
-            actualProtectTargetLevel,
-            actualProtectSuccess,
-            startLevel
-        );
-        const actualProtectCount = typeof actualProtectionInference === 'number'
-            ? actualProtectionInference
-            : Math.max(0, actualProtectionInference.inferredCount);
-        const missingProtection = (actualProtectCount > 0 || expectedProtectCount > 0) && !(bestStrategy.minProtectCost > 0);
-        const missingProtectionLabel = isZH ? '保护物品缺卖价，暂无法估算' : 'No protection ask available';
-        const actualProtectCost = bestStrategy.minProtectCost * actualProtectCount;
-        const actualTotalCost = actualMaterialCost + actualProtectCost;
-
-        // 计算比例
-        const materialRatioNum = expectedMaterialCost > 0 ? actualMaterialCost / expectedMaterialCost : 0;
-        const protectRatioNum = expectedProtectCost > 0 ? actualProtectCost / expectedProtectCost : 0;
-        const totalRatioNum = expectedTotalCost > 0 ? actualTotalCost / expectedTotalCost : 0;
-
-        const materialRatio = materialRatioNum.toFixed(2);
-        const protectRatio = protectRatioNum.toFixed(2);
-        const totalRatio = totalRatioNum.toFixed(2);
-
-        // 根据比例决定颜色：>1红色、<1绿色、=1白色
-        const getRatioColor = (ratio) => {
-            if (ratio > 1) return 'rgb(255, 100, 100)';
-            if (ratio < 1) return 'rgb(100, 255, 100)';
-            return '#e0e0e0';
+        const { actualTotalCost, expectedTotalCost, protectAt } = cost;
+        const amount = n => n == null ? '—' : formatNumber(n);
+        const color = (n, goal) => n == null || goal == null || n === goal ? '#d5dbe6' : n > goal ? '#ff8181' : '#89e3a7';
+        const compare = (label, n, goal) => {
+            const ratio = n != null && goal > 0 ? (n / goal).toFixed(2) + 'x ' : '';
+            return `<span style="color:${color(n, goal)}">${label} ${amount(n)} <span style="opacity:.83">(${ratio}${amount(goal)})</span></span>`;
         };
-        const materialColor = getRatioColor(materialRatioNum);
-        const protectColor = getRatioColor(protectRatioNum);
-        const totalColor = getRatioColor(totalRatioNum);
-
-        // 计算差值
-        const diff = actualTotalCost - expectedTotalCost;
-        const diffText = diff >= 0 ? `${t.aboveExpected}: ${formatNumber(diff)}` : `${t.belowExpected}: ${formatNumber(Math.abs(diff))}`;
-        const diffColor = diff >= 0 ? 'rgb(255, 100, 100)' : 'rgb(100, 255, 100)';
-
-        // 成功/失败状态
-        const statusText = isSuperEnhance ? (superSuccess ? t.success : t.failure) : (success ? t.success : t.failure);
-        const statusColor = isSuperEnhance
-            ? (superSuccess ? 'rgb(100, 255, 100)' : 'rgb(255, 100, 100)')
-            : (success ? 'rgb(100, 255, 100)' : 'rgb(255, 100, 100)');
-
-        // 生成唯一ID
-        const uniqueId = `elt-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
-
-        // ========== 标题行信息（显示在标题后面） ==========
-        const titleSpan = lootElement.querySelector('div > span:not(.loot-log-index)');
-        if (titleSpan) {
-            // 移除旧的标题行信息
-            const existingTitleInfo = titleSpan.parentElement.querySelector('.enhancement-title-info');
-            if (existingTitleInfo) {
-                existingTitleInfo.remove();
-            }
-
-            // 创建标题行信息
+        const uniqueId = `elt-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+        const recommended = !rawRecord && !cost.noProtection;
+        const name = mooncakeEscapeHtml(mooncakeLootProtectionName(cost));
+        const missingProtection = cost.expectedProtectCost == null || (cost.actualProtectCount > 0 && cost.actualProtectCost == null);
+        const missingProtectionLabel = isZH ? '保护物缺卖价' : 'No protection ask';
+        const evidence = cost.noProtection ? '' : [
+            recommended ? (isZH ? '推荐保护物' : 'Suggested') : (isZH ? '记录保护物' : 'Recorded'),
+            name, cost.unit > 0 ? '× ' + amount(cost.unit) : missingProtectionLabel,
+            isZH ? '按当前卖价估值' : 'Current ask',
+            isZH ? '已记录 ' + cost.covered + '/' + parsedData.enhanceCount : 'Tracked ' + cost.covered + '/' + parsedData.enhanceCount,
+            cost.complete ? '' : isZH ? '按等级分布估算，跳级和未完成会影响结果。只减已确认节用。' :
+                'Estimated from levels. Jumps and unfinished attempts can affect the result. Only confirmed saves are deducted.'
+        ].filter(Boolean).join(' · ');
+        const statusText = config.hasCustomSuccess ? (success ? t.success : t.failure) :
+            !success ? (isZH ? '未达标' : 'Not reached') :
+            cost.observedEnd != null && (ledger?.targetLevel || config.hasCustomTarget)
+                ? (isZH ? '已达标' : 'Reached') : (isZH ? '按达标估算' : 'Assumed reached');
+        const spend = cost.complete ? t.total : (isZH ? '估算消耗' : 'Est. spend');
+        const protection = cost.noProtection ? '' : compare(t.protection, cost.actualProtectCost, cost.expectedProtectCost);
+        const diff = actualTotalCost == null || expectedTotalCost == null ? null : actualTotalCost - expectedTotalCost;
+        const diffText = success && diff != null
+            ? `<span style="color:${color(diff, 0)}">${diff >= 0 ? t.aboveExpected : t.belowExpected} ${amount(Math.abs(diff))}</span>` : '';
+        const superMode = startLevel > 0 && startLevel >= getSuperEnhanceMinLevel();
+        let valuation = '';
+        if (superMode) {
+            const start = getMergeEquipmentUnitCost(itemHrid, startLevel, marketData);
+            const end = cost.observedEnd ?? (success ? targetLevel : null);
+            const reached = success && end >= targetLevel;
+            const final = end == null ? null : reached ? getMergeFinalUnitValue(itemHrid, end, true, marketData)
+                : getMergeEquipmentUnitCost(itemHrid, end, marketData);
+            const value = reached && final != null ? mooncakeGetMarketNetSaleUnitPrice(final, itemHrid) : final;
+            const gain = start != null && value != null && actualTotalCost != null ? value - start - actualTotalCost : null;
+            const gainLabel = reached ? (isZH ? '税后收益' : 'Net gain') : (isZH ? '估值变化（税前）' : 'Change before tax');
+            valuation = `<span>${t.originalCost} ${amount(start)}</span><span>${t.finalValue} ${amount(final)}</span>
+                <span>${gainLabel} ${amount(gain)}</span>`;
+        }
+        {
+            titleSpan.parentElement.querySelector('.enhancement-title-info')?.remove();
             const titleInfo = document.createElement('span');
             titleInfo.className = 'enhancement-title-info';
-            titleInfo.style.cssText = 'margin-left: 8px;';
-
-            // 只有成功时才显示差值信息
-            const diffHtml = success ? `<span style="margin-left: 8px; color: ${diffColor}; font-weight: bold;">${diffText}</span>` : '';
-            const superStartEnhancementCost = getExpectedTotalCostToLevel(itemHrid, startLevel, marketData);
-            const superFinalEnhancementCost = superSuccess
-                ? getExpectedTotalCostToLevel(itemHrid, superTargetLevel, marketData)
-                : 0;
-            const hasSuperValuation = Number.isFinite(superStartEnhancementCost) &&
-                Number.isFinite(superFinalEnhancementCost);
-            const superOriginalCost = hasSuperValuation
-                ? baseItemPrice + superStartEnhancementCost
-                : null;
-            const superFinalValue = hasSuperValuation
-                ? baseItemPrice + superFinalEnhancementCost
-                : null;
-            const superProfit = hasSuperValuation
-                ? superFinalValue - superOriginalCost - actualTotalCost
-                : null;
-            const superProfitColor = superProfit >= 0 ? 'rgb(100, 255, 100)' : 'rgb(255, 100, 100)';
-
-            const actualProtectCountLabel = isZH
-                ? `保护次数：${actualProtectCount}个`
-                : `Protection uses: ${actualProtectCount}`;
-            const actualProtectCountTitle = isZH
-                ? '根据本次掉落等级分布反推的实际保护消耗'
-                : 'Actual protection usage inferred from this record\'s enhancement-level drops';
-
-            const normalHtml = `
-                <span style="color: ${statusColor}; font-weight: bold;">[${statusText}]</span>
-                <span style="margin-left: 8px; color: ${materialColor};">${t.material}: ${formatNumber(actualMaterialCost)} (${materialRatio}x ${formatNumber(expectedMaterialCost)})</span>
-                <span style="margin-left: 8px; color: ${protectColor};">${t.protection}: ${formatNumber(actualProtectCost)} (${protectRatio}x ${formatNumber(expectedProtectCost)})</span>
-                <span title="${actualProtectCountTitle}" style="margin-left: 8px; color: ${protectColor};">${actualProtectCountLabel}</span>
-                <span style="margin-left: 8px; color: ${totalColor};">${t.total}: ${formatNumber(actualTotalCost)} (${totalRatio}x ${formatNumber(expectedTotalCost)})</span>
-                ${diffHtml}
-            `;
-
-            const superValuationHtml = hasSuperValuation
-                ? `
-                <span style="margin-left: 8px; color: #e0e0e0;">${t.originalCost}: ${formatNumber(superOriginalCost)}</span>
-                <span style="margin-left: 8px; color: #e0e0e0;">${t.finalValue}: ${formatNumber(superFinalValue)}</span>
-                <span style="margin-left: 8px; color: ${superProfitColor};">${t.profit}: ${formatNumber(superProfit)}</span>`
-                : `<span style="margin-left: 8px; color: var(--color-disabled, #9aa0ad);">${isZH ? '成本估值：缺价' : 'Cost valuation: missing quote'}</span>`;
-            const superHtml = `
-                <span style="color: ${statusColor}; font-weight: bold;">[${statusText}]</span>
-                <span style="margin-left: 8px; color: #e0e0e0;">${t.superSpend}: ${formatNumber(actualTotalCost)}</span>
-                <span title="${actualProtectCountTitle}" style="margin-left: 8px; color: ${protectColor};">${actualProtectCountLabel}</span>
-                ${superValuationHtml}
-            `;
-
+            titleInfo.style.cssText = 'display:inline-flex;align-items:center;flex-wrap:wrap;gap:3px 9px;margin-left:8px;max-width:100%;font-variant-numeric:tabular-nums';
             titleInfo.innerHTML = `
-                ${missingProtection ? missingProtectionLabel : (isSuperEnhance ? superHtml : normalHtml)}
+                <span style="color:${success ? '#89e3a7' : '#eebc82'}">[${statusText}]</span>
+                ${superMode ? '' : compare(t.material, cost.actualMaterialCost, cost.expectedMaterialCost) + protection}
+                <span title="${evidence}" style="color:#9fdfd0">${mooncakeLootProtectionText(cost)}</span>
+                ${missingProtection ? '<span style="color:#ffd083">' + missingProtectionLabel + '</span>' : ''}
+                ${superMode ? '<span>' + t.superSpend + ' ' + amount(actualTotalCost) + '</span>' + valuation :
+                    compare(spend, actualTotalCost, expectedTotalCost) + diffText}
                 <button class="enhancement-toggle-settings" style="margin-left: 8px; background: rgba(100,100,100,0.5); border: 1px solid #666; border-radius: 4px; color: #ccc; cursor: pointer; padding: 1px 6px; font-size: 12px; width: 20px; height: 20px; display: inline-flex; align-items: center; justify-content: center; vertical-align: middle;">⚙</button>
                 <button class="enhancement-add-to-merge" style="margin-left: 4px; background: rgba(100,100,100,0.5); border: 1px solid #666; border-radius: 4px; color: #ccc; cursor: pointer; padding: 1px 6px; font-size: 12px; width: 20px; height: 20px; display: inline-flex; align-items: center; justify-content: center; vertical-align: middle;">+</button>
             `;
@@ -16778,7 +17195,7 @@
                     }
 
                     if (sameItem) {
-                        addSelection(lootElement, { parsedData, analysisResult });
+                        addSelection(lootElement, entry);
                         setEnhancementSelectionVisual(lootElement, addBtn, true);
                     } else {
                         // 直接忽略不同装备的选择，不显示弹窗
@@ -16809,7 +17226,7 @@
             detachEnhancementSelectionHandler(lootElement);
             const rowSelectionHandler = (e) => {
                 // Item menus must not also select the historical record.
-                if (!e.target.closest('button, [class*="Item_itemContainer"]')) {
+                if (!e.target.closest('button, label, input, select, .enhancement-loot-tracker-info, [class*="Item_itemContainer"]')) {
                     toggleSelection();
                 }
             };
@@ -16839,7 +17256,8 @@
         }
 
         // 生成保护等级选项
-        const autoProtectLabel = isZH ? `自动(+${bestStrategy.protectAt})` : `Auto(+${bestStrategy.protectAt})`;
+        const autoProtectLabel = cost.noProtection ? (isZH ? '未选保护' : 'None') :
+            (ledger?.protectAt ? (isZH ? '记录' : 'Recorded') : (isZH ? '自动' : 'Auto')) + ' (+' + cost.autoProtect + ')';
         let protectOptions = `<option value="auto">${autoProtectLabel}</option>`;
         for (let i = 2; i <= targetLevel; i++) {
             const selected = (config.protectAt !== null && i === protectAt) ? 'selected' : '';
@@ -16859,7 +17277,7 @@
                 </label>
                 <label style="display: flex; align-items: center; gap: 4px;">
                     ${t.protectLevel}:
-                    <select id="${uniqueId}-protect" style="background: rgba(50,50,50,0.8); color: #e0e0e0; border: 1px solid #555; border-radius: 4px; padding: 2px 4px; font-size: 11px;">
+                    <select id="${uniqueId}-protect" ${cost.noProtection ? 'disabled' : ''} style="background: rgba(50,50,50,0.8); color: #e0e0e0; border: 1px solid #555; border-radius: 4px; padding: 2px 4px; font-size: 11px;">
                         ${protectOptions}
                     </select>
                 </label>
@@ -16868,23 +17286,22 @@
                     ${t.treatAsSuccess}
                 </label>
                 <span style="margin-left: 8px; font-size: 11px; color: #888;">
-                    ${t.expected}: ${missingProtection ? missingProtectionLabel : formatNumber(expectedTotalCost)}
+                    ${t.expected} ${amount(expectedTotalCost)}
                 </span>
             </div>
+            <div style="color:#b8cbd5;margin-top:5px">${evidence}</div>
         `;
 
         // 检查是否已经添加过
-        const existingInfo = lootElement.querySelector('.enhancement-loot-tracker-info');
-        if (existingInfo) {
-            existingInfo.remove();
-        }
+        info?.remove();
+        if (wasOpen) infoSpan.style.display = 'block';
 
         // 添加到掉落记录底部
-        const dropsContainer = lootElement.querySelector('.LootLogPanel_itemDrops__2h0ov');
+        const dropsContainer = lootElement.querySelector('[class*="LootLogPanel_itemDrops"]');
         if (dropsContainer) {
             dropsContainer.before(infoSpan);
         } else {
-            lootElement.prepend(infoSpan);
+            lootElement.appendChild(infoSpan);
         }
 
         // 添加事件监听器
@@ -16893,46 +17310,15 @@
         const successCheckbox = infoSpan.querySelector(`#${uniqueId}-success`);
 
         const updateDisplay = (options = {}) => {
-            // 记住当前设置面板的显示状态
-            const currentPanel = lootElement.querySelector('.enhancement-loot-tracker-info');
-            const wasVisible = currentPanel && currentPanel.style.display !== 'none';
-
-            const hasCustomTarget = options.targetChanged ? true : config.hasCustomTarget;
-            const hasCustomSuccess = options.successChanged ? true : config.hasCustomSuccess;
-            const preferredAnalysis = applyPreferredTarget(analysisResult, getGlobalPreferenceLevels());
-            const resolvedTargetLevel = hasCustomTarget ? parseInt(targetSelect.value) : preferredAnalysis.targetLevel;
-            const resolvedSuccess = hasCustomSuccess ? successCheckbox.checked : preferredAnalysis.success;
-
-            const newConfig = {
-                targetLevel: resolvedTargetLevel,
-                success: resolvedSuccess,
-                protectAt: protectSelect.value === 'auto' ? null : parseInt(protectSelect.value),
-                hasCustomTarget,
-                hasCustomSuccess
+            const target = Number(targetSelect.value);
+            const selected = protectSelect.value === 'auto' ? null : Number(protectSelect.value);
+            const next = {
+                targetLevel: target, success: successCheckbox.checked,
+                protectAt: selected > target ? null : selected,
+                hasCustomTarget: options.targetChanged || config.hasCustomTarget,
+                hasCustomSuccess: options.successChanged || config.hasCustomSuccess
             };
-
-            // 如果目标等级改变，更新保护等级选项
-            if (newConfig.targetLevel !== config.targetLevel) {
-                const refreshedBest = findBestProtectLevel(parsedData.itemHrid, newConfig.targetLevel, marketData) || { protectAt: 2 };
-                const refreshedAutoLabel = isZH ? `自动(+${refreshedBest.protectAt})` : `Auto(+${refreshedBest.protectAt})`;
-                let newProtectOptions = `<option value="auto" selected>${refreshedAutoLabel}</option>`;
-                for (let i = 2; i <= newConfig.targetLevel; i++) {
-                    newProtectOptions += `<option value="${i}">+${i}</option>`;
-                }
-                protectSelect.innerHTML = newProtectOptions;
-                newConfig.protectAt = null;
-            }
-
-            lootConfigs.set(lootElement, newConfig);
-            displayEnhancementInfo(lootElement, parsedData, analysisResult, marketData, newConfig);
-
-            // 恢复设置面板的显示状态
-            if (wasVisible) {
-                const newPanel = lootElement.querySelector('.enhancement-loot-tracker-info');
-                if (newPanel) {
-                    newPanel.style.display = 'block';
-                }
-            }
+            displayEnhancementInfo(lootElement, parsedData, analysisResult, getMarketData() || marketData, next);
         };
 
         targetSelect.addEventListener('change', () => updateDisplay({ targetChanged: true }));
@@ -16946,14 +17332,12 @@
 
     const mooncakePlainLootRows = new WeakSet();
     function getLootLogRecordSignature(lootElement, title = lootElement.querySelector('div > span:not(.loot-log-index)')?.textContent?.trim() || '') {
-        const startTime = Array.from(lootElement.children)
-            .map(child => child.textContent?.trim() || '')
-            .find(text => /^(?:开始时间|Start time)\s*[:：]/i.test(text)) || '';
+        const [startTime, revision] = mooncakeLootRawSignature(lootElement);
         // Alchemy drops can arrive in a later React pass.  Include only the
         // native output item snapshots so a completed row is revalued once the
         // actual outputs are present, without reacting to our own title badge.
         const isAlchemy = /(?:炼金|alchemy)/i.test(title);
-        const outputRoot = isAlchemy
+        const outputRoot = isAlchemy || !revision
             ? lootElement.querySelector('[class*="LootLogPanel_itemDrops"]')
             : null;
         const outputSnapshot = outputRoot
@@ -16963,7 +17347,7 @@
                 container.querySelector('[class*="Item_count"]')?.textContent?.trim() || ''
             ])
             : null;
-        return JSON.stringify([title, startTime, outputSnapshot]);
+        return JSON.stringify([title, startTime, outputSnapshot, revision]);
     }
 
     function resetReusedLootLogElement(lootElement) {
@@ -17030,12 +17414,20 @@
                 return;
             }
 
-            if (wasProcessed && previousSignature !== recordSignature) {
-                resetReusedLootLogElement(lootElement);
-            }
-
             // 解析掉落数据
             const parsedData = parseEnhancementLoot(lootElement);
+            if (wasProcessed && previousSignature !== recordSignature) {
+                // Keep hand-set targets on a growing record, never on recycled
+                // rows. The native list reuses nodes as new actions arrive.
+                const before = lootConfigs.get(lootElement)?.record;
+                const after = parsedData?.rawRecord;
+                if (!before || !after || before.startTime !== after.startTime ||
+                    before.characterActionId !== after.characterActionId ||
+                    before.primaryItemHash !== after.primaryItemHash ||
+                    before.secondaryItemHash !== after.secondaryItemHash) {
+                    resetReusedLootLogElement(lootElement);
+                }
+            }
             if (parsedData) {
                 // 分析强化结果
                 const analysisResult = analyzeEnhancementResult(parsedData);
@@ -17098,7 +17490,7 @@
             }
             // Bound a burst to one pass, even during continuous combat drops.
             if (_lootProcessTimer || (!fullRefresh && !pendingRows.size)) return;
-            clearAllSelections();
+            if (fullRefresh) clearAllSelections();
             _lootProcessTimer = setTimeout(() => {
                 _lootProcessTimer = 0;
                 const rows = fullRefresh ? null : [...pendingRows];
@@ -44065,7 +44457,6 @@
             case 'action-queue-quick-order': return mooncakeIsActionQueueQuickOrderEnabled();
             case 'enhancing-community-buff': return mooncakeIsEnhancingCommunityBuffEnabled();
             case 'enhancement-level-style': return mooncakeIsEnhancementLevelStyleEnabled();
-            case 'conservation-effect': return config.features.conservationEffect !== false;
             case 'enhancement-stop-reminder': return mooncakeIsEnhancementStopReminderEnabled();
             default: return false;
         }
@@ -44098,11 +44489,6 @@
             case 'action-queue-quick-order': mooncakeSetActionQueueQuickOrderEnabled(enabled); break;
             case 'enhancing-community-buff': mooncakeSetEnhancingCommunityBuffEnabled(enabled); break;
             case 'enhancement-level-style': mooncakeSetEnhancementLevelStyleEnabled(enabled); break;
-            case 'conservation-effect':
-                config.features.conservationEffect = !!enabled;
-                saveConfig();
-                if (!enabled) document.querySelectorAll('[class*="Header_currentAction"] .mooncake-conservation').forEach(node => node.remove());
-                break;
             case 'enhancement-stop-reminder': mooncakeSetEnhancementStopReminderEnabled(enabled); break;
             default: return false;
         }
@@ -44230,6 +44616,10 @@
             backup.config.preferences.orderPriceActions = sequence;
         }
         mooncakeValidateSettingsShape(backup.config.preferences, DEFAULT_PREFERENCES, 'preferences');
+        const mode = backup.config.preferences.conservationEffectMode;
+        if (mode !== undefined && !MOONCAKE_CONSERVATION_MODES.includes(mode)) {
+            throw mooncakeSettingsBackupError('preferences.conservationEffectMode');
+        }
         delete backup.config.preferences.recentMarketPinMode;
         const pins = backup.config.preferences.recentMarketPins;
         if (pins !== undefined && !mooncakeValidRecentMarketPins(pins)) {
@@ -44515,6 +44905,42 @@
         });
         row.querySelector('[data-mooncake-enhancement-settings-row-control]').appendChild(button);
         return button;
+    }
+
+    function mooncakeCreateConservationSettingsRow() {
+        const control = document.createElement('span');
+        control.setAttribute('data-mooncake-enhancement-settings-row-control', '1');
+        const mode = document.createElement('select');
+        const label = isZH ? '节用特效' : 'Conservation effect';
+        mode.setAttribute('aria-label', label);
+        mode.setAttribute('data-mooncake-conservation-mode', '1');
+        mode.setAttribute('data-mooncake-enhancement-settings-field', '1');
+        for (const [value, title, detail] of [
+            ['off', isZH ? '关闭' : 'Off', isZH ? '不显示节用提示。' : 'No conservation notifications.'],
+            ['bar', isZH ? '仅进度条' : 'Bar only', isZH ? '只点亮行动条，适合低配电脑。' : 'Only highlight the action bar. Best for older PCs.'],
+            ['light', isZH ? '轻量提示' : 'Light', isZH ? '行动条和顶部省钱小卡片。' : 'Highlight the bar and show a small savings card.'],
+            ['full', isZH ? '炫酷特效' : 'Full', isZH ? '展翼、飞币和两侧金绿光。' : 'Show wings, flying coins and glowing edges.']
+        ]) {
+            const option = document.createElement('option');
+            option.value = value;
+            option.textContent = title;
+            option.title = detail;
+            mode.appendChild(option);
+        }
+        mode.value = mooncakeGetConservationMode();
+        mode.addEventListener('change', () => {
+            mooncakeSetConservationMode(mode.value);
+            mooncakeRefreshEnhancementSettingsPanel();
+        });
+        control.appendChild(mode);
+        const row = mooncakeCreateSettingsRow('conservation', label,
+            mode.selectedOptions[0].title, control, 'div');
+        row.setAttribute('data-mooncake-settings-enhance-row', 'conservation');
+        const preview = mooncakeAddSettingsManagerButton(row, 'data-mooncake-preview-conservation',
+            isZH ? '预览节用特效' : 'Preview conservation effect', () => mooncakePreviewConservationEffect(row));
+        preview.textContent = isZH ? '预览' : 'Preview';
+        preview.disabled = mode.value === 'off';
+        return row;
     }
 
     function mooncakeCreateEnhancementSettingsSelectRow(title, description, select, dependency = '') {
@@ -45414,6 +45840,15 @@
             if (state) state.textContent = enabled ? (isZH ? '已启用' : 'On') : (isZH ? '已关闭' : 'Off');
             if (enabled) enabledCount += 1;
         });
+        const conservation = panel.querySelector('[data-mooncake-conservation-mode]');
+        if (conservation) {
+            const mode = mooncakeGetConservationMode();
+            conservation.value = mode;
+            const row = conservation.closest('[data-mooncake-settings-enhance-row]');
+            row.querySelector('small').textContent = conservation.selectedOptions[0].title;
+            row.querySelector('[data-mooncake-preview-conservation]').disabled = mode === 'off';
+            if (mode !== 'off') enabledCount++;
+        }
         const priceSettings = panel.querySelector('[data-mooncake-price-settings]');
         if (priceSettings) priceSettings.hidden = config.features.orderPriceActions === false;
         const independentMyListingsTarget = mooncakeIsMyListingsTargetHourlyIndependent();
@@ -45574,6 +46009,8 @@
             ${scope} [data-mooncake-enhancement-settings-row-copy] strong { color:rgba(242,246,255,.96); font-size:13px; line-height:1.25; }
             ${scope} [data-mooncake-enhancement-settings-row-copy] small { color:rgba(220,228,248,.60); font-size:11px; line-height:1.36; }
             ${scope} [data-mooncake-enhancement-settings-row-control] { display:inline-flex; align-items:center; gap:8px; flex:0 0 auto; }
+            ${scope} [data-mooncake-conservation-mode] { cursor:pointer; }
+            ${scope} [data-mooncake-preview-conservation]:disabled { opacity:.44; cursor:default; }
             ${scope} [data-mooncake-base-item-cost-price-policy] { min-width:0; display:grid; grid-template-columns:auto auto minmax(0,1fr) auto; align-items:center; gap:6px; min-height:58px; padding:7px 0; box-sizing:border-box; border-top:1px solid rgba(151,166,217,.10); }
             ${scope} [data-mooncake-base-item-cost-price-policy-title] { color:rgba(242,246,255,.96); font-size:13px; font-weight:800; white-space:nowrap; }
             ${scope} [data-mooncake-base-item-cost-price-policy-formula], ${scope} [data-mooncake-base-item-cost-price-policy-formula-end] { color:rgba(170,190,245,.82); font-family:ui-monospace,SFMono-Regular,Consolas,monospace; font-size:12px; font-weight:800; white-space:nowrap; }
@@ -46223,15 +46660,7 @@
         communityBuffRow.setAttribute('data-mooncake-settings-enhance-row', 'buff');
         const enhancementLevelStyleRow = mooncakeCreateEnhancementSettingsToggle('enhancement-level-style', isZH ? '强化等级美化' : 'Enhancement level styling', isZH ? '按等级分级着色。' : 'Color enhancement levels by tier.');
         enhancementLevelStyleRow.setAttribute('data-mooncake-settings-enhance-row', 'style');
-        const conservationRow = mooncakeCreateEnhancementSettingsToggle(
-            'conservation-effect', isZH ? '节用特效' : 'Conservation effect',
-            isZH ? '省下保护物品或催化剂时，行动条闪光提示。' : 'Light up the action bar when protection or a catalyst is saved.',
-            '', 'div'
-        );
-        conservationRow.setAttribute('data-mooncake-settings-enhance-row', 'conservation');
-        const previewConservation = mooncakeAddSettingsManagerButton(conservationRow, 'data-mooncake-preview-conservation',
-            isZH ? '预览节用特效' : 'Preview conservation effect', () => mooncakePreviewConservationEffect(conservationRow));
-        previewConservation.textContent = isZH ? '预览' : 'Preview';
+        const conservationRow = mooncakeCreateConservationSettingsRow();
         const enhancementStopReminderRow = mooncakeCreateEnhancementSettingsToggle('enhancement-stop-reminder', isZH ? '强化等级提醒' : 'Enhancement level alert', isZH ? '低于阈值时放大停止按钮。' : 'Enlarge the stop button below the threshold.');
         enhancementStopReminderRow.setAttribute('data-mooncake-settings-enhance-row', 'reminder');
         const reminderLevelInput = document.createElement('input');

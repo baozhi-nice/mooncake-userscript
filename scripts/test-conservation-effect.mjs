@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import vm from 'node:vm';
 import { readEnhancementSource } from './lib/enhancement-cache-harness.mjs';
 import { characterFixture, createCharacterStateHarness } from './lib/character-state-harness.mjs';
 
@@ -38,7 +39,7 @@ function setup(path, primary, secondary, extras = [], actionOptions = {}) {
     c.itemDetailMap = details;
     c.mooncakeGearDefinitions = { itemDetailMap: details };
     const effects = [];
-    c.mooncakeScheduleConservationEffect = (hrid, kind) => effects.push([hrid, kind]);
+    c.mooncakeScheduleConservationEffect = (hrid, kind, level) => effects.push([hrid, kind, level]);
     const action = {
         id: 4, characterID: 101, ordinal: 0, currentCount: 10, isDone: false,
         actionHrid: '/actions/' + path, characterLoadoutID: 9,
@@ -75,7 +76,7 @@ const failure = (hrid = boots) => [stack(hrid, 1, 7), stack(hrid, 1, 6), stack(c
     c.config.virtual = { enabled: true, talismans: [] };
     const next = { primaryItemHash: stack(boots, 1, 6).hash };
     complete(failure(), next);
-    assert.deepEqual(effects, [[mirror, 'protection']], 'use the actual action loadout and accept the result hash');
+    assert.deepEqual(effects, [[mirror, 'protection', 0]], 'use the actual action loadout and accept the result hash');
     complete(failure(), next);
     assert.equal(effects.length, 1, 'duplicate completion');
     assert.equal(h.state().inventory.find(i => i.hash === next.primaryItemHash)?.count, 1);
@@ -144,7 +145,8 @@ for (const [secondary, primary, changes, saved] of [
 ]) {
     const { effects, complete } = enhance(secondary, {}, primary);
     complete([...failure(primary), ...changes]);
-    assert.deepEqual(effects, saved ? [[secondary.itemHrid, 'protection']] : [], 'protection vs ordinary materials');
+    assert.deepEqual(effects, saved ? [[secondary.itemHrid, 'protection', secondary.enhancementLevel]] : [],
+        'propagate the saved protection stack level, not the failed enhancement level');
 }
 console.log('PASS conservation on protected failures, collisions, loadouts, ownership, visibility and deduplication');
 
@@ -160,7 +162,7 @@ for (const [mode, input, catalyst, spent, result] of [
     const { effects, complete } = run();
     complete([...cost, result]);
     complete([...cost, result]);
-    assert.deepEqual(effects, [[catalyst, 'catalyst']], mode + ' saved on success');
+    assert.deepEqual(effects, [[catalyst, 'catalyst', 0]], mode + ' saved on success');
     const refunded = run();
     refunded.complete([...cost, stack(catalyst, 2), result, stack(catalyst, 3)]);
     assert.deepEqual(refunded.effects, [], mode + ' a debit and credit cannot prove the catalyst was saved');
@@ -176,7 +178,7 @@ for (const [mode, input, catalyst, spent, result] of [
     const run = () => setup('alchemy/transmute', input, stack(prime, 2));
     const saved = run();
     saved.complete([cost, input]);
-    assert.deepEqual(saved.effects, [[prime, 'catalyst']], 'transmutation explicitly returned the input');
+    assert.deepEqual(saved.effects, [[prime, 'catalyst', 0]], 'transmutation explicitly returned the input');
     for (const updates of [[input], [cost], [cost, input, stack(prime, 1)]]) {
         const normal = run();
         normal.complete(updates);
@@ -193,3 +195,122 @@ for (const [mode, input, catalyst, spent, result] of [
     assert.deepEqual(ambiguous.effects, [], 'input and catalyst share a stack');
 }
 console.log('PASS conservation on all four alchemy actions, actual spending and ambiguous returns');
+
+{
+    const { h, c } = enhance();
+    let cleared = 0;
+    c.mooncakeStopConservationEffect = () => cleared++;
+    h.feed(characterFixture('101'));
+    assert.equal(cleared, 0);
+    h.feed(characterFixture('102'));
+    assert.equal(cleared, 1, 'a character switch also clears static conservation notices');
+}
+
+// Use the real market formatting and ask rules. Deliberately omit any market
+// loader so that a settlement cannot silently start a data fetch.
+{
+    const names = { [mirror]: '保护之镜', [boots]: '奶酪靴', [prime]: '至高催化剂', [charm]: '实习强化护符' };
+    const prices = {
+        [mirror]: { 0: { a: 10040000, b: 4032000 } },
+        [boots]: { 0: { a: 1000 }, 7: { a: '6250', b: 5000 }, 8: { a: -1, b: 8000 } },
+        [prime]: { 0: { a: 6250, b: 6100 } },
+        [charm]: { 0: { a: 10 } }
+    };
+    const context = vm.createContext({
+        marketDataCache: prices, mooncakeMarketPricingCapture: null, isZH: true,
+        getItemName: id => names[id] ?? id
+    });
+    const tiers = version.source.match(/const MOONCAKE_MARKET_BIN_GAP_UNIT_TIERS\s*=[^;]+;/)[0];
+    const functions = ['mooncakeGetMarketPriceBinGap', 'mooncakeGetMarketPriceDisplayParts', 'mooncakeFormatMarketPrice',
+        'mooncakeTrackMarketPriceRead', 'mooncakeGetPositivePrice', 'mooncakeIsTraineeCharm', 'mooncakeGetMarketPriceObject',
+        'mooncakeGetMarketAskPrice', 'mooncakeConservationMessage'];
+    vm.runInContext([tiers, ...functions.map(name => version.functions.get(name))].join('\n'), context);
+    const message = context.mooncakeConservationMessage;
+    assert.deepEqual({ ...message(mirror, 'protection') }, {
+        name: '保护之镜', group: '保护镜', caption: '节用保护之镜一个', headline: '劲省 10.04M'
+    });
+    assert.deepEqual({ ...message(boots, 'protection', 7) }, {
+        name: '奶酪靴 +7', group: '保护物品', caption: '节用奶酪靴 +7 一个', headline: '劲省 6.25K'
+    });
+    assert.equal(message(prime, 'catalyst').caption, '节用至高催化剂一个');
+    assert.equal(message(prime, 'catalyst').headline, '劲省 6.25K');
+    assert.equal(message(charm, 'protection').headline, '劲省 250K', 'fixed +0 price overrides the market');
+    const fallback = '省到就是赚到！';
+    assert.equal(message(boots, 'protection', 8).headline, fallback, 'never use a bid or a different level');
+    assert.equal(message(boots, 'protection', 9).headline, fallback, 'missing level');
+    for (const ask of [undefined, null, 0, -1, NaN, Infinity, true, [1], 'NaN', '']) {
+        prices[mirror][0].a = prices[boots][7].a = ask;
+        assert.equal(message(mirror, 'protection').headline, fallback, 'invalid +0 ask');
+        assert.equal(message(boots, 'protection', 7).headline, fallback, 'invalid enhanced ask');
+    }
+    context.marketDataCache = null;
+    assert.equal(message(prime, 'catalyst').headline, fallback);
+    assert.equal(message(charm, 'protection').headline, '劲省 250K');
+    assert.equal(message('/items/unknown_item', 'catalyst').caption, '节用催化剂一个');
+    context.isZH = false;
+    assert.equal(message('/items/unknown_item', 'protection', 7).caption, 'Protection +7 ×1');
+    assert.equal(message(prime, 'catalyst').headline, 'Saved!');
+    context.marketDataCache = prices;
+    assert.equal(message(prime, 'catalyst').headline, 'Saved 6.25K');
+    context.marketDataCache = new Proxy({}, { get() { throw Error('Bar mode must not read market prices'); } });
+    assert.deepEqual({ ...message(mirror, 'protection', 0, true) }, { name: '保护之镜', group: 'Mirror' });
+}
+console.log('PASS conservation messages, saved stack ask, price formatting, missing data and localization');
+
+// The full-screen lights may span the page. The text and the animated
+// crest share a clipped band that must end before the first row of items.
+{
+    const box = rect => ({ getBoundingClientRect: () => rect });
+    const parts = new Map();
+    const header = { ...box({ top: 0, height: 130, bottom: 130 }),
+        querySelector: selector => parts.get(selector.split('"')[1]) };
+    const context = vm.createContext({ window: { innerWidth: 2300, innerHeight: 900 },
+        document: { querySelector: () => header } });
+    vm.runInContext(version.functions.get('mooncakePlaceConservationBanner'), context);
+    const placement = () => {
+        const band = { style: {} }, banner = { style: {} };
+        const height = context.mooncakePlaceConservationBanner(band, banner, null);
+        const x = parseFloat(banner.style.left) * context.window.innerWidth / 100;
+        assert.equal(height, parseFloat(band.style.height));
+        assert(parseFloat(band.style.top) + height <= header.getBoundingClientRect().bottom);
+        assert(Number.isFinite(x));
+        return { x, height };
+    };
+    parts.set('Header_communityBuffs', box({ width: 260, right: 1094 }));
+    parts.set('Header_rightHeader', box({ width: 250, left: 2050 }));
+    const wide = placement();
+    assert(wide.x - wide.height * 1.4 >= 1094);
+    assert(wide.x + wide.height * 1.4 <= 2050);
+    parts.clear();
+    context.window.innerWidth = 390;
+    parts.set('Header_progressBarAndButton', box({ height: 24, top: 86, right: 320 }));
+    assert.deepEqual(placement(), { x: 195, height: 86 });
+}
+console.log('PASS desktop header clearance and narrow action bar placement');
+
+// Count allocations at the playback boundary. A lighter mode must never
+// initialize the full animation and hide it after the fact.
+for (const mode of ['off', 'bar', 'light', 'full']) {
+    const calls = [], attached = new Set();
+    const element = id => ({ id, isConnected: true, remove() { attached.delete(id); } });
+    const host = { append(...nodes) { for (const node of nodes) attached.add(node.id); } };
+    const context = vm.createContext({
+        mooncakeGetConservationMode: () => mode,
+        config: { features: { conservationEffect: mode !== 'off' } },
+        mooncakeCharacterId: 1, mooncakeStopConservationEffect: null,
+        document: { body: host, addEventListener() {}, removeEventListener() {} },
+        window: { matchMedia: () => ({ matches: true }) },
+        performance: { now: () => 0 }, cancelAnimationFrame() {}, clearTimeout() {}, setTimeout() {},
+        mooncakeConservationMessage: (id, kind, level, barOnly) => { calls.push(barOnly ? 'name' : 'price'); },
+        mooncakeCreateConservationBar: () => { calls.push('bar'); return { layer: element('strip'), draw() {} }; },
+        mooncakeCreateConservationNotice: () => { calls.push('light'); return element('note'); },
+        mooncakeCreateConservationSky: () => { calls.push('full'); return { sky: element('wings'), draw() {} }; }
+    });
+    vm.runInContext(version.functions.get('mooncakePlayConservationEffect'), context);
+    context.mooncakePlayConservationEffect({ isConnected: true, parentElement: host }, mirror, 'protection');
+    assert.deepEqual(calls, mode === 'off' ? [] : mode === 'bar' ? ['name', 'bar'] : ['price', 'bar', mode]);
+    assert.deepEqual([...attached], { off: [], bar: ['strip'], light: ['strip', 'note'], full: ['strip', 'wings'] }[mode]);
+    context.mooncakeStopConservationEffect?.();
+    assert.equal(attached.size, 0);
+}
+console.log('PASS off, bar, light and full rendering paths and cleanup');

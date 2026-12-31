@@ -24,10 +24,10 @@ export function createCharacterStateHarness(version) {
     let gameState = null;
     const noop = () => {};
     const c = vm.createContext({
-        console, Date: { now: () => now }, JSON, Map,
+        console, Date: { now: () => now, parse: Date.parse }, JSON, Map,
         characterItems: null, characterInventoryItems: null, characterSkills: null, characterBuffs: null,
         mooncakeInventoryStackIndices: new WeakMap(), document: { hidden: false },
-        mooncakeScheduleConservationEffect: noop,
+        mooncakeScheduleConservationEffect: noop, mooncakeStopConservationEffect: null,
         characterHouseRoomMap: null, characterActionTypeDrinkSlotsMap: null,
         characterAchievementActionTypeBuffsMap: null, characterCommunityActionTypeBuffsMap: null,
         characterGuildEnhancingBuffs: [], characterGuildShrineSpeed: { level: 0, bonus: 0 },
@@ -46,6 +46,7 @@ export function createCharacterStateHarness(version) {
         mooncakePendingInstantMarketTrades: [], config: { virtual: { enabled: false } }, itemDetailMap: {},
         window: { addEventListener(name, callback) { listeners.set(name, callback); } },
         sessionStorage: { setItem(key, value) { counts.snapshotWrites++; storage.set(key, value); }, getItem: key => storage.get(key) ?? null },
+        localStorage: { setItem: (key, value) => storage.set(key, value), getItem: key => storage.get(key) ?? null },
         setTimeout(callback, delay) { timers.set(++nextId, { callback, at: now + delay }); return nextId; },
         clearTimeout: id => timers.delete(id),
         mooncakeFindGameStateNode() { counts.syncReads++; return gameState; },
@@ -77,6 +78,10 @@ export function createCharacterStateHarness(version) {
         'mooncakeReplaceCharacterActions', 'mooncakeMergeCharacterActionUpdates', 'mooncakeApplyCompletedCharacterAction',
         'mooncakeHandleCharacterWebSocketMessage', 'mooncakeApplyCharacterEndDeltas'];
     vm.runInContext(names.filter(name => version.functions.has(name)).map(name => version.functions.get(name)).join('\n'), c);
+    if (version.functions.has('mooncakeLootLedgerFor')) {
+        vm.runInContext(version.source.slice(version.source.indexOf('    let mooncakeLedger ='),
+            version.source.indexOf('    function mooncakeCheckConservation(')), c);
+    }
     if (c.mooncakeNewGearState) {
         c.mooncakeGearState = c.mooncakeNewGearState();
         const block = (from, to) => version.source.slice(version.source.indexOf(from), version.source.indexOf(to, version.source.indexOf(from)));

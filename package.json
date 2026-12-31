@@ -48,6 +48,8 @@
     "test:warehouse-native-queue": "node scripts/test-inventory-warehouse-native-queue.mjs",
     "test:warehouse-visibility": "node scripts/test-inventory-warehouse-visibility.mjs",
     "test:loot-item-actions": "node scripts/test-loot-item-actions.mjs",
+    "test:loot-economics": "node scripts/test-loot-source.mjs && node scripts/test-loot-ledger.mjs && node scripts/test-loot-economics.mjs",
+    "test:loot-panel": "node scripts/test-loot-panel.mjs",
     "test:virtual-community-buff": "node scripts/test-virtual-community-buff.mjs",
     "test:guild-shrine": "node scripts/test-guild-shrine-speed.mjs",
     "test:koukou-right-bid": "node scripts/test-koukou-right-bid.mjs",

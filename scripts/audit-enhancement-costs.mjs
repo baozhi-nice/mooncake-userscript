@@ -6,8 +6,9 @@ import { createMarketDependencyHarness } from './lib/market-dependency-harness.m
 
 // Offline, with no account or live market access. Pass an init_client_data
 // snapshot to --game=... and optionally a git revision to --ref=... .
+// Append --loot to also audit historical enhancement rows and merges.
 const arg = key => process.argv.find(s => s.startsWith('--' + key + '='))?.slice(key.length + 3);
-assert(arg('game'), 'Usage: node scripts/audit-enhancement-costs.mjs --game=game.json [--ref=HEAD]');
+assert(arg('game'), 'Usage: node scripts/audit-enhancement-costs.mjs --game=game.json [--ref=HEAD] [--loot]');
 const game = JSON.parse(await readFile(arg('game'), 'utf8'));
 const rates = game.enhancementLevelSuccessRateTable;
 const items = Object.values(game.itemDetailMap).filter(x => x.enhancementCosts?.length)
@@ -212,6 +213,107 @@ for (const { hrid: id } of items) {
             if (route.routeType === 'philosophersMirror') counts.mirrors++;
             else if (route.expectedProtects > 0) compare(price(route.protectionItemHrid, quotes), plan.minProtectCost, 'chosenItem', id, target);
             counts.objectives++;
+        }
+    }
+}
+
+if (process.argv.includes('--loot')) {
+    // Reuse the independent first-passage tables and fixed quotes above. Only
+    // the local ledger is a fixture, so a transcript need not contain user data.
+    const names = ['mooncakeGetMarketSellTaxRate', 'mooncakeGetMarketNetSaleUnitPrice',
+        'mooncakeProtectionConsumption', 'getExpectedTotalCostToLevel', 'mooncakeResolveEnhancementStartItemPrice',
+        'getMergeEquipmentUnitCost', 'getMergeFinalUnitValue', 'getActualProtectionInference',
+        'mooncakeLootEconomics', 'calculateMergeEconomics', 'findBestProtectLevel'];
+    vm.runInContext(names.map(name => {
+        assert(version.functions.has(name), 'Missing ' + name);
+        return version.functions.get(name);
+    }).join('\n'), c);
+    c.mooncakeLootLedgerFor = raw => raw?.ledger ?? null;
+    const stats = counts.loot = { rows: 0, merges: 0, missingAsks: 0, checks: 0 };
+    const seconds = 4;
+    function verify(tag, id, actual, expected) {
+        if (!actual) return check(false, 'loot.' + tag, id, { actual });
+        for (const [key, value] of Object.entries(expected)) {
+            stats.checks++;
+            const field = 'loot.' + tag + '.' + key;
+            if (typeof value === 'number') compare(actual[key], value, field, id, 10);
+            else check(actual[key] === value, field, id, { expected: value, actual: actual[key] });
+        }
+    }
+    for (const { hrid: id, itemLevel, enhancementCosts } of items) {
+        const start = 234000001 + itemLevel * 20000, sale = 1300000007 + itemLevel * 40000;
+        const overshoot = 1500000009 + itemLevel * 60000;
+        for (const [level, a] of [[9, start], [10, sale], [11, overshoot]]) quotes[id][level] = { a, b: 1 };
+        const net = Math.floor(sale * 96 / 100);
+        const per = enhancementCosts.reduce((n, x) => n + x.count * price(x.itemHrid, quotes), 0);
+        // Without blessed tea, +9 must be visited before +10. Subtract the
+        // two prefixes under the same +8 protection rule to price +9 to +10.
+        const at = level => plansFor(id).levels[level].find(plan => plan.protectAt === 8);
+        const actions = at(10).expectedActions - at(9).expectedActions;
+        const protects = at(10).expectedProtects - at(9).expectedProtects;
+        function row(levels, startLevel = 9, protectionHrid = mirror, ledger = null) {
+            const drops = {};
+            for (const level of levels) drops[level] = (drops[level] || 0) + 1;
+            return {
+                parsedData: { itemHrid: id, startLevel, drops, duration: levels.length * seconds,
+                    enhanceCount: levels.length, protectionHrid, protectionLevel: 0, rawRecord: { ledger } },
+                config: { targetLevel: 10, protectAt: 8, success: levels.at(-1) >= 10 }
+            };
+        }
+        function merge(rows, options) {
+            const totalEnhanceCount = rows.reduce((n, r) => n + r.parsedData.enhanceCount, 0);
+            stats.merges++;
+            return c.calculateMergeEconomics({ itemHrid: id, rows, duration: totalEnhanceCount * seconds,
+                totalEnhanceCount }, 10, true, 8, market, options);
+        }
+        function expected(units, actualProtectCost, ticks = 3 * units.length, salePrice = sale) {
+            const n = units.length, originalCost = start * n, actualMaterialCost = per * ticks;
+            const actualTotalCost = originalCost + actualMaterialCost + actualProtectCost;
+            const expectedProtectCost = protects * units.reduce((a, b) => a + b, 0);
+            const expectedMaterialCost = per * actions * n;
+            const expectedTotalCost = originalCost + expectedMaterialCost + expectedProtectCost;
+            const netFinalValue = Math.floor(salePrice * 96 / 100) * n;
+            const profit = netFinalValue - actualTotalCost, expectedProfit = net * n - expectedTotalCost;
+            const duration = seconds * ticks, expectedDuration = actions * seconds * n;
+            return { originalCost, completedCount: n, actualMaterialCost, actualProtectCost, actualTotalCost,
+                expectedActions: actions * n, expectedProtectCount: protects * n, expectedMaterialCost,
+                expectedProtectCost, expectedTotalCost, finalValue: salePrice * n, netFinalValue, profit, expectedProfit,
+                duration, expectedDuration, expectedNet: net * n, diff: actualTotalCost - expectedTotalCost,
+                actualHourlyWage: profit * 3600 / duration, expectedHourlyWage: expectedProfit * 3600 / expectedDuration };
+        }
+        const ledger = saved => ({ covered: 3, complete: true, consumed: 1 - saved, triggered: 1,
+            saved, endLevel: 10, protectAt: 8, targetLevel: 10 });
+        const path = [8, 9, 10];
+        const other = protections(id).find(k => k !== mirror && Number.isFinite(price(k, quotes))) || mirror;
+        const mirrorPrice = price(mirror, quotes), otherPrice = price(other, quotes);
+        const conserved = row(path, 9, mirror, ledger(1)), alternative = row(path, 9, other);
+        for (const [tag, r, protectionHrid, complete, saved] of [
+            ['estimated', row(path), mirror, false, 0], ['paid', row(path, 9, mirror, ledger(0)), mirror, true, 0],
+            ['conserved', conserved, mirror, true, 1], ['alternative', alternative, other, false, 0]
+        ]) {
+            const unit = price(protectionHrid, quotes), actualProtectCost = unit * (1 - saved);
+            const common = { complete, triggered: 1, saved, actualProtectCount: 1 - saved };
+            stats.rows++;
+            verify('row.' + tag, id, c.mooncakeLootEconomics(r.parsedData, r.config, market), {
+                ...common, unit, protectionHrid, actualProtectCost, actualMaterialCost: 3 * per,
+                actualTotalCost: 3 * per + actualProtectCost, expectedActions: actions,
+                expectedProtectCount: protects, expectedMaterialCost: per * actions, expectedProtectCost: unit * protects,
+                expectedTotalCost: per * actions + unit * protects
+            });
+            verify('merge.' + tag, id, merge([r]), { ...common, ...expected([unit], actualProtectCost) });
+        }
+        verify('continued', id, merge([row([8]), row([9], 8), row([10])]),
+            { ...expected([mirrorPrice], mirrorPrice), triggered: 1, actualProtectCount: 1 });
+        verify('separate', id, merge([conserved, alternative], { separate: true }),
+            { ...expected([mirrorPrice, otherPrice], otherPrice), triggered: 2, saved: 1, actualProtectCount: 1 });
+        verify('multiple', id, merge([row([...path, ...path])], { multiMode: true }),
+            { ...expected([mirrorPrice, mirrorPrice], 2 * mirrorPrice), triggered: 2, actualProtectCount: 2 });
+        verify('overshoot', id, merge([row([11])]),
+            { ...expected([mirrorPrice], 0, 1, overshoot), triggered: 0, actualProtectCount: 0 });
+        if (relations.has(id)) {
+            stats.missingAsks++;
+            verify('missingAsk', id, merge([row(path, 9, id)]),
+                { actualProtectCost: null, actualTotalCost: null, actualHourlyWage: null, profit: null });
         }
     }
 }

@@ -17,9 +17,11 @@ const entries = [
     ['gold_guild_credit', 'Gold Guild Credit', '金色公会信用点']
 ];
 const details = Object.fromEntries(entries.map(([key, name]) => ['/items/' + key, { name }]));
-const c = vm.createContext({ isZH:true, itemDetailMap:null, getInitClientData: () => ({itemDetailMap: details}) });
+const c = vm.createContext({ isZH:true, itemDetailMap:null, getInitClientData: () => ({itemDetailMap: details}),
+    mooncakeCharacterId: null, mooncakeLootSource: { owner:null, rows:new Map() } });
 const names = source.slice(source.indexOf('    const ZHItemNames ='), source.indexOf('    const SUCCESS_RATE ='));
 vm.runInContext([names, ...['getItemName', 'mooncakeGetMarketTradeLogItemName', 'parseEnhancementLoot',
+    'mooncakeLootRows', 'mooncakeLootStartText', 'mooncakeLootDuration',
     'mooncakeParseLootQuantity', 'mooncakeNormalizeAlchemyActionKey', 'mooncakeParseAlchemyTitle'].map(name => functions.get(name))].join('\n'), c);
 for (const [key, en, zh] of entries) {
     const hrid = '/items/' + key;

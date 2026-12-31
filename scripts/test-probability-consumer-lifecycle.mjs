@@ -60,7 +60,7 @@ for (const change of ['latest-record', 'recycled-row', 'closed', 'new-wait']) {
         }
     };
     Object.assign(c, {
-        isZH: true, lootConfigs: new WeakMap(), getGlobalPreferenceLevels: () => [12],
+        isZH: true, lootConfigs: new WeakMap(), selectedEnhancements: new WeakMap(), getGlobalPreferenceLevels: () => [12],
         applyPreferredTarget: value => value, mooncakeResolveGenericBaseItemPrice: () => ({ price: 100e6 }),
         getLootLogRecordSignature: () => signature, parseEnhancementLoot: element => element.current,
         getMarketData: () => ({ marketData: {} }), processLootLogs() {}

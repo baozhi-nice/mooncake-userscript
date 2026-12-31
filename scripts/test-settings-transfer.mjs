@@ -29,6 +29,9 @@ const supportCode = [
     block('    const MOONCAKE_LAZY_ENHANCEMENT_SHORTCUT_LIMIT =', '    const MOONCAKE_LAZY_ENHANCEMENT_EXTERNAL_CONTROLS_SELECTOR'),
     storageConstants,
     'function mooncakeGetGuildShrineMaxLevel() { return 20; }',
+    extract('saveConfig'),
+    extract('mooncakeGetConservationMode'),
+    extract('mooncakeSetConservationMode'),
     extract('mooncakeNormalizeGuildShrineLevel'),
     extract('mooncakeValidRecentMarketPins'),
     ...['mooncakeWarehouseStorageKey', 'mooncakeWarehouseDefaultState', 'mooncakeWarehouseNormalizeState',
@@ -52,7 +55,8 @@ class MemoryStorage {
 const configKey = 'better_loot_tracker_config', warehousePrefix = 'Mooncake_inventoryWarehouses_v1:';
 function device(entries = [], characterId = '11') {
     const storage = new MemoryStorage(entries);
-    const context = vm.createContext({ localStorage: storage, isZH: true, TextEncoder, Blob, mooncakeCharacterId: characterId });
+    const context = vm.createContext({ localStorage: storage, isZH: true, TextEncoder, Blob, mooncakeCharacterId: characterId,
+        mooncakeConservationFrame: 0, cancelAnimationFrame() {}, mooncakeStopConservationEffect() {} });
     vm.runInContext(supportCode + transferCode, context);
     return { storage, context, backup: () => context.mooncakeCreateSettingsBackup(),
         parse: text => context.mooncakeParseSettingsBackup(text), apply: data => context.mooncakeApplySettingsBackup(data) };
@@ -68,6 +72,7 @@ const customConfig = {
     virtualRivals: ['custom:my-profile'],
     ui: { fabVisible: false },
     preferences: { enhancementRouteObjective: 'standardHourly', enhancementStandardHourlyM: 12, marketLevelJumpSequence: '0,7,10,12',
+        conservationEffectMode: 'light',
         recentMarketPinMode: true, recentMarketPins: [{ itemHrid: '/items/sword', level: 12 }, { itemHrid: '/items/sword', level: 5 }],
         orderPriceActions: [1.25,100,7,3,80,1.5], myListingTypes: { '501': { type: 'pinned', updatedAt: 123 } } },
     features: { marketHourlyWage: false, antiSuicideEnhancement: true, antiSuicideAlchemy: false, orderPriceActions: false, conservationEffect: false },
@@ -105,8 +110,10 @@ const restored = JSON.parse(destination.storage.getItem(configKey));
 assert.deepEqual(restored, JSON.parse(serialized).config, 'settings replace, rather than merge with, the destination');
 assert.equal(restored.preferences.enhancementStandardHourlyM, 12);
 assert.equal(restored.features.conservationEffect, false);
+assert.equal(restored.preferences.conservationEffectMode, 'light');
 const beforeConservation = JSON.parse(serialized);
 delete beforeConservation.config.features.conservationEffect;
+delete beforeConservation.config.preferences.conservationEffectMode;
 assert.notEqual(destination.parse(JSON.stringify(beforeConservation)).config.features.conservationEffect, false);
 assert(!Object.hasOwn(restored.preferences, 'recentMarketPinMode'));
 assert.deepEqual(restored.preferences.recentMarketPins, customConfig.preferences.recentMarketPins);
@@ -167,6 +174,51 @@ assert.equal(JSON.parse(JSON.stringify(destination.backup())).config.virtualProf
 console.log('PASS: two-device round trip; all settings, presets and matching-character partitions restored; unrelated data preserved.');
 
 const blank = device().backup();
+function checkConservation(settings, enabled, mode) {
+    assert.equal(settings.features.conservationEffect, enabled);
+    assert.equal(settings.preferences.conservationEffectMode, mode);
+}
+checkConservation(blank.config, true, 'full');
+const early = device([[configKey, JSON.stringify(customConfig)]]);
+early.apply(early.parse(JSON.stringify(beforeConservation)));
+assert.equal(early.context.mooncakeGetConservationMode(), 'full');
+checkConservation(device([...early.storage.values]).backup().config, true, 'full');
+for (const mode of ['bar', 'light', 'full']) {
+    const local = device();
+    local.context.mooncakeSetConservationMode(mode);
+    for (const enabled of [false, true]) {
+        const choice = enabled ? mode : 'off';
+        local.context.mooncakeSetConservationMode(choice);
+        assert.equal(local.context.mooncakeGetConservationMode(), choice);
+        checkConservation(JSON.parse(local.storage.getItem(configKey)), enabled, mode);
+        const exported = device([...local.storage.values]).backup();
+        checkConservation(exported.config, enabled, mode);
+        const target = device([[configKey, JSON.stringify(customConfig)]]);
+        target.apply(target.parse(JSON.stringify(exported)));
+        assert.equal(target.context.mooncakeGetConservationMode(), choice);
+        checkConservation(target.backup().config, enabled, mode);
+        const loaded = device([...target.storage.values]);
+        assert.equal(loaded.context.mooncakeGetConservationMode(), choice);
+        checkConservation(loaded.backup().config, enabled, mode);
+        const saved = loaded.storage.getItem(configKey);
+        assert.equal(loaded.context.mooncakeSetConservationMode('unknown'), false);
+        assert.equal(loaded.context.mooncakeGetConservationMode(), choice);
+        assert.equal(loaded.storage.getItem(configKey), saved);
+    }
+}
+for (const enabled of [true, false]) {
+    const old = JSON.parse(serialized);
+    old.config.features.conservationEffect = enabled;
+    delete old.config.preferences.conservationEffectMode;
+    checkConservation(device([[configKey, JSON.stringify(old.config)]]).backup().config, enabled, 'full');
+    const target = device([[configKey, JSON.stringify(customConfig)]]);
+    target.apply(target.parse(JSON.stringify(old)));
+    assert.equal(target.context.mooncakeGetConservationMode(), enabled ? 'full' : 'off');
+    checkConservation(device([...target.storage.values]).backup().config, enabled, 'full');
+    old.config.preferences.conservationEffectMode = 'unknown';
+    checkConservation(device([[configKey, JSON.stringify(old.config)]]).backup().config, enabled, 'full');
+}
+console.log('PASS: conservation mode survives disabling, saving, reloading, transfer and legacy migration.');
 assert.equal(blank.config.preferences.orderPriceActions, defaultPrices);
 assert.equal(device([[configKey, '{"preferences":{"orderPriceActions":"bad"}}']]).backup().config.preferences.orderPriceActions, defaultPrices);
 assert.equal(blank.config.virtual.guild_shrine_speed_level, 'system');
@@ -209,6 +261,10 @@ const invalid = [
     })),
     JSON.stringify({ ...backup, config: { ...backup.config, virtualProfiles: [{ id: 'bad', name: 'bad', values: { guild_shrine_speed_level: -1 } }] } }),
     JSON.stringify({ ...backup, config: { ...backup.config, features: { marketHourlyWage: 'false' } } }),
+    JSON.stringify({ ...backup, config: { ...backup.config, features: { conservationEffect: 'off' } } }),
+    ...['off', 'unknown', 'FULL', '', null, false, 1, ['bar'], {}].map(conservationEffectMode => JSON.stringify({
+        ...backup, config: { ...backup.config, preferences: { ...backup.config.preferences, conservationEffectMode } }
+    })),
     JSON.stringify({ ...backup, config: { ...backup.config, preferences: { marketHistoryMobileColumns: [] } } }),
     JSON.stringify({ ...backup, config: { ...backup.config, lazyEnhancementShortcuts: { target: '12' } } }),
     JSON.stringify({ ...backup, config: { ...backup.config, virtualProfiles: [null] } }),
