@@ -223,7 +223,7 @@ if (process.argv.includes('--loot')) {
     const names = ['mooncakeGetMarketSellTaxRate', 'mooncakeGetMarketNetSaleUnitPrice',
         'mooncakeProtectionConsumption', 'getExpectedTotalCostToLevel', 'mooncakeResolveEnhancementStartItemPrice',
         'getMergeEquipmentUnitCost', 'getMergeFinalUnitValue', 'getActualProtectionInference',
-        'mooncakeLootEconomics', 'calculateMergeEconomics', 'findBestProtectLevel'];
+        'mooncakeLootEconomics', 'mooncakeLootBatchPlan', 'calculateMergeEconomics', 'findBestProtectLevel'];
     vm.runInContext(names.map(name => {
         assert(version.functions.has(name), 'Missing ' + name);
         return version.functions.get(name);
@@ -231,26 +231,31 @@ if (process.argv.includes('--loot')) {
     c.mooncakeLootLedgerFor = raw => raw?.ledger ?? null;
     const stats = counts.loot = { rows: 0, merges: 0, missingAsks: 0, checks: 0 };
     const seconds = 4;
-    function verify(tag, id, actual, expected) {
+    function verify(tag, id, actual, expected, target = 10) {
         if (!actual) return check(false, 'loot.' + tag, id, { actual });
         for (const [key, value] of Object.entries(expected)) {
             stats.checks++;
             const field = 'loot.' + tag + '.' + key;
-            if (typeof value === 'number') compare(actual[key], value, field, id, 10);
-            else check(actual[key] === value, field, id, { expected: value, actual: actual[key] });
+            if (typeof value === 'number' && key !== 'netFinalValue' && key !== 'expectedNet') {
+                compare(actual[key], value, field, id, target);
+            } else check(actual[key] === value, field, id, { expected: value, actual: actual[key] });
         }
     }
     for (const { hrid: id, itemLevel, enhancementCosts } of items) {
         const start = 234000001 + itemLevel * 20000, sale = 1300000007 + itemLevel * 40000;
         const overshoot = 1500000009 + itemLevel * 60000;
         for (const [level, a] of [[9, start], [10, sale], [11, overshoot]]) quotes[id][level] = { a, b: 1 };
-        const net = Math.floor(sale * 96 / 100);
         const per = enhancementCosts.reduce((n, x) => n + x.count * price(x.itemHrid, quotes), 0);
-        // Without blessed tea, +9 must be visited before +10. Subtract the
-        // two prefixes under the same +8 protection rule to price +9 to +10.
+        // Without blessed tea, +9 must be visited before either target.
+        // Subtract the two prefixes under the same +8 protection rule.
         const at = level => plansFor(id).levels[level].find(plan => plan.protectAt === 8);
-        const actions = at(10).expectedActions - at(9).expectedActions;
-        const protects = at(10).expectedProtects - at(9).expectedProtects;
+        const fromNine = (level, price) => ({
+            actions: at(level).expectedActions - at(9).expectedActions,
+            protects: at(level).expectedProtects - at(9).expectedProtects,
+            net: Math.floor(price * 96 / 100)
+        });
+        const baseline = fromNine(10, sale);
+        const { actions, protects } = baseline;
         function row(levels, startLevel = 9, protectionHrid = mirror, ledger = null) {
             const drops = {};
             for (const level of levels) drops[level] = (drops[level] || 0) + 1;
@@ -266,7 +271,8 @@ if (process.argv.includes('--loot')) {
             return c.calculateMergeEconomics({ itemHrid: id, rows, duration: totalEnhanceCount * seconds,
                 totalEnhanceCount }, 10, true, 8, market, options);
         }
-        function expected(units, actualProtectCost, ticks = 3 * units.length, salePrice = sale) {
+        function expected(units, actualProtectCost, ticks = 3 * units.length, salePrice = sale, plan = baseline) {
+            const { actions, protects, net } = plan;
             const n = units.length, originalCost = start * n, actualMaterialCost = per * ticks;
             const actualTotalCost = originalCost + actualMaterialCost + actualProtectCost;
             const expectedProtectCost = protects * units.reduce((a, b) => a + b, 0);
@@ -286,9 +292,10 @@ if (process.argv.includes('--loot')) {
         const path = [8, 9, 10];
         const other = protections(id).find(k => k !== mirror && Number.isFinite(price(k, quotes))) || mirror;
         const mirrorPrice = price(mirror, quotes), otherPrice = price(other, quotes);
-        const conserved = row(path, 9, mirror, ledger(1)), alternative = row(path, 9, other);
+        const paid = row(path, 9, mirror, ledger(0)), conserved = row(path, 9, mirror, ledger(1));
+        const alternative = row(path, 9, other);
         for (const [tag, r, protectionHrid, complete, saved] of [
-            ['estimated', row(path), mirror, false, 0], ['paid', row(path, 9, mirror, ledger(0)), mirror, true, 0],
+            ['estimated', row(path), mirror, false, 0], ['paid', paid, mirror, true, 0],
             ['conserved', conserved, mirror, true, 1], ['alternative', alternative, other, false, 0]
         ]) {
             const unit = price(protectionHrid, quotes), actualProtectCost = unit * (1 - saved);
@@ -310,6 +317,33 @@ if (process.argv.includes('--loot')) {
             { ...expected([mirrorPrice, mirrorPrice], 2 * mirrorPrice), triggered: 2, actualProtectCount: 2 });
         verify('overshoot', id, merge([row([11])]),
             { ...expected([mirrorPrice], 0, 1, overshoot), triggered: 0, actualProtectCount: 0 });
+        // One piece ends at +10. Simulate a +13 sale without changing the three
+        // historical failures: one saved mirror, one other protector, one mirror.
+        // The fractional net is .48 per piece, so taxing the whole batch
+        // of three instead of flooring each sale would add one coin.
+        const sale13 = 2300000013 + itemLevel * 80000;
+        const plan13 = fromNine(13, sale13);
+        const book = Object.create(quotes);
+        book[id] = { ...quotes[id], 13: { a: sale13, b: 1 } };
+        const middle = row([9, 10, 11], 10, other), last = row([10], 11);
+        middle.config = { targetLevel: 11, protectAt: 9, success: true };
+        last.config = { targetLevel: 12, protectAt: 10, success: false };
+        const baseData = { itemHrid: id, rows: [conserved, middle, last], totalEnhanceCount: 7 };
+        const simulated = c.calculateMergeEconomics(baseData, 13, false, null, { marketData: book }, { simulateSuccess: true });
+        stats.merges++;
+        verify('simulate13', id, simulated, {
+            ...expected([mirrorPrice], otherPrice + mirrorPrice, 7, sale13, plan13),
+            triggered: 3, saved: 1, actualProtectCount: 2
+        }, 13);
+        // Manual quantity scales the three starting pieces, expectations and
+        // sales. The single observed interval still has three ticks and one debit.
+        const batch = c.calculateMergeEconomics({ itemHrid: id, rows: [paid], totalEnhanceCount: 3 },
+            13, true, 8, { marketData: book }, { multiMode: true, simulateSuccess: true, completedCount: 3 });
+        stats.merges++;
+        verify('simulateThree13', id, batch, {
+            ...expected([mirrorPrice, mirrorPrice, mirrorPrice], mirrorPrice, 3, sale13, plan13),
+            unitFinalValue: sale13, complete: true, covered: 3, triggered: 1, saved: 0, actualProtectCount: 1
+        }, 13);
         if (relations.has(id)) {
             stats.missingAsks++;
             verify('missingAsk', id, merge([row(path, 9, id)]),

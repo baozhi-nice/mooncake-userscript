@@ -65,8 +65,7 @@
             treatAsSuccess: '视为成功',
             material: '材料',
             protection: '保护',
-            total: '总消耗',
-            superSpend: '强化消耗',
+            total: '总成本',
             alchemyCost: '成本',
             alchemyOutput: '产出',
             alchemyProfit: '收益',
@@ -98,8 +97,7 @@
             treatAsSuccess: 'Treat as Success',
             material: 'Material',
             protection: 'Protect',
-            total: 'Total',
-            superSpend: 'Enhance Spend',
+            total: 'Total cost',
             alchemyCost: 'Cost',
             alchemyOutput: 'Output',
             alchemyProfit: 'Profit',
@@ -12034,14 +12032,9 @@
             return a.element.compareDocumentPosition(b.element) & 4 ? 1 : -1;
         }).map(e => e.data);
         const last = rows.at(-1).config;
-        const highestObservedLevel = Math.max(0, ...Object.keys(mergedDrops).map(Number));
-        const highestObservedCount = mergedDrops[highestObservedLevel] || 0;
-        const multiEligible = highestObservedCount >= 2 && rows.every(({parsedData: d}) =>
-            !d.drops[highestObservedLevel] || highestObservedLevel > d.startLevel);
         showMergeResultPopup({
             rows, itemName: firstItemName, itemHrid: firstItemHrid, recordCount: rows.length,
-            totalEnhanceCount, warmLevel, mergedDrops, highestObservedLevel,
-            highestObservedCount, multiEligible,
+            totalEnhanceCount, warmLevel, mergedDrops,
             targetLevel: last.targetLevel, success: last.success
         });
     }
@@ -12059,37 +12052,72 @@
         return mooncakeGetPositivePrice(quote?.a) || mooncakeGetPositivePrice(quote?.b) || null;
     }
 
+    // Detect batch boundaries once from the original drops. A lower simulated
+    // target must never count repeated visits to an intermediate level as sales.
+    function mooncakeLootBatchPlan(rows) {
+        let level = 0;
+        for (const { parsedData } of rows) {
+            for (const key of Object.keys(parsedData.drops)) {
+                if (parsedData.drops[key] > 0) level = Math.max(level, Number(key));
+            }
+        }
+        let count = 0, canUsePeak = level > 0;
+        const ends = rows.map(({ parsedData, config }, i) => {
+            const next = rows[i + 1]?.parsedData.startLevel;
+            const hits = level > parsedData.startLevel ? parsedData.drops[level] || 0 : 0;
+            if (parsedData.drops[level] && level <= parsedData.startLevel) canUsePeak = false;
+            // Zero marks a resumed interval, not another starting item.
+            if (next != null && parsedData.drops[next] && (!hits || hits === 1 && next === level) &&
+                (!config.success || config.targetLevel === next)) return 0;
+            const pieces = Math.max(1, hits);
+            count += pieces;
+            return pieces;
+        });
+        return { level, ends, count, canUsePeak };
+    }
+
     function calculateMergeEconomics(baseData, targetLevel, success, protectAt, marketData, options = {}) {
         const { itemHrid, rows } = baseData;
-        const { multiMode, separate } = options;
-        const continued = !multiMode && !separate;
+        const simulateSuccess = !!options.simulateSuccess;
+        const batch = options.multiMode ? options.batch || mooncakeLootBatchPlan(rows) : null;
+        const separate = !batch && !simulateSuccess && options.separate;
+        const count = batch ? options.completedCount ?? batch.count : 1;
+        if (!Number.isSafeInteger(count) || count < 1) return null;
         const costs = [], products = [];
+        let first = 0, remaining = count, ticks = 0, seconds = 0;
         for (let i = 0; i < rows.length; i++) {
             const { parsedData: data, config } = rows[i];
-            const pieces = multiMode ? data.drops[targetLevel] || 0 : 1;
-            const nextStart = continued ? rows[i+1]?.parsedData.startLevel : null;
-            const settings = separate ? config : {
-                targetLevel, success: success && (multiMode ? pieces > 0 : i === rows.length - 1),
-                protectAt: protectAt ?? config.protectAt
-            };
+            const pieces = batch ? batch.ends[i] : Number(separate || i === rows.length - 1);
+            const nextStart = pieces ? null : rows[i+1].parsedData.startLevel;
+            const settings = protectAt == null || separate ? config : { ...config, protectAt };
+            // Account for each historical action once, even when editing the sale quantity.
             const cost = mooncakeLootEconomics(data, settings, marketData, {
-                pieces: Math.max(1, pieces), nextStart
+                pieces: Math.max(1, pieces), nextStart,
+                batchEnd: pieces > 1 ? batch.level : null,
+                expectedTarget: !separate && i === first ? targetLevel : undefined
             });
             if (!cost) return null;
             costs.push(cost);
-            // A resumed item only incurs its starting cost and expectation once.
-            if (continued && i > 0) continue;
-            const start = getMergeEquipmentUnitCost(itemHrid, data.startLevel, marketData);
-            const completed = separate ? config.success : success && pieces > 0;
-            products.push({ pieces: Math.max(1, pieces), start, cost, data, target: settings.targetLevel, completed });
+            ticks += data.enhanceCount;
+            seconds += data.duration;
+            if (!pieces) continue;
+            // Keep known starting items in chronological order. Extra copies use the first plan.
+            const units = batch ? Math.min(remaining, pieces + (first === 0 ? Math.max(0, count - batch.count) : 0)) : 1;
+            if (units) {
+                const start = getMergeEquipmentUnitCost(itemHrid, rows[first].parsedData.startLevel, marketData);
+                const target = separate ? config.targetLevel : targetLevel;
+                const end = simulateSuccess ? target : cost.observedEnd;
+                const completed = simulateSuccess || (separate ? config.success : success) &&
+                    (end == null ? !batch || !!data.drops[target] : end >= target);
+                const value = getMergeFinalUnitValue(itemHrid, end ?? target, completed, marketData);
+                const expectedValue = getMergeFinalUnitValue(itemHrid, target, completed, marketData);
+                products.push({ pieces: units, start, cost: costs[first], completed, value, expectedValue, secondsPerAction: seconds / ticks });
+                if (batch) remaining -= units;
+            }
+            first = i + 1;
+            ticks = seconds = 0;
         }
         if (!products.length) return null;
-        for (const p of products) {
-            const end = (continued ? costs.at(-1) : p.cost).observedEnd;
-            p.completed &&= end == null || end >= p.target;
-            p.value = getMergeFinalUnitValue(itemHrid, end ?? p.target, p.completed, marketData);
-            p.expectedValue = getMergeFinalUnitValue(itemHrid, p.target, p.completed, marketData);
-        }
         const sum = (list, value) => {
             let total = 0;
             for (const entry of list) {
@@ -12118,19 +12146,21 @@
         // Missing even one interval would inflate the hourly rate. Independent
         // rows may have used different equipment or speed buffs.
         const duration = sum(rows, r => r.parsedData.duration > 0 ? r.parsedData.duration : null);
-        const expectedDuration = !duration ? null : continued
-            ? expectedActions * duration / baseData.totalEnhanceCount
-            : sum(products, p => p.cost.expectedActions * p.data.duration / p.data.enhanceCount);
+        const expectedDuration = !duration ? null : sum(products, p => p.cost.expectedActions * p.secondsPerAction);
         const diff = actualTotalCost == null || expectedTotalCost == null ? null : actualTotalCost - expectedTotalCost;
         return {
-            ...baseData, duration, targetLevel, success, completedCount, originalCost, actualMaterialCost, actualProtectCount,
+            ...baseData, duration, targetLevel, success: simulateSuccess || success, simulateSuccess,
+            completedCount, incompleteCount: sum(products, p => p.completed ? 0 : 1),
+            originalCost, actualMaterialCost, actualProtectCount,
             actualProtectCost, actualTotalCost, expectedActions, expectedProtectCount, expectedMaterialCost,
-            expectedProtectCost, expectedTotalCost, unitFinalValue: products[0].value, finalValue, netFinalValue,
+            expectedProtectCost, expectedTotalCost, unitFinalValue: products.every(p => p.value === products[0].value) ? products[0].value : null,
+            finalValue, netFinalValue,
             profit, expectedProfit, expectedDuration, expectedNet, diff, costs,
             actualHourlyWage: profit != null && duration > 0 ? profit * 3600 / duration : null,
             expectedHourlyWage: expectedProfit != null && expectedDuration > 0 ? expectedProfit * 3600 / expectedDuration : null,
             complete: costs.every(c => c.complete), covered: sum(costs, c => c.covered),
             triggered: sum(costs, c => c.triggered), saved: sum(costs, c => c.saved),
+            estimatedSaved: sum(costs, c => c.estimatedSaved), estimatedSavings: sum(costs, c => c.estimatedSavings),
             noProtection: costs.every(c => c.noProtection)
         };
     }
@@ -12138,18 +12168,14 @@
 
     // 显示合并结果弹出框
     function showMergeResultPopup(initialData) {
-        // 使用闭包保存当前配置
-        let currentTargetLevel = initialData.targetLevel;
-        let currentSuccess = initialData.success;
-        let currentProtectAt = null; // 默认沿用每行的保护设置
-        let currentMultiMode = false;
-        let targetBeforeMulti = currentTargetLevel;
-        let successBeforeMulti = currentSuccess;
-        const { multiEligible } = initialData;
-        const multiUnavailableTitle = '最高等级至少出现两次，且须高于对应起始等级';
-        let separate = initialData.recordCount > 1 && initialData.rows.some(({config, parsedData}, i, rows) =>
-            config.hasCustomTarget || config.hasCustomSuccess || config.protectAt != null ||
-            (i < rows.length - 1 && (config.success || !parsedData.drops[rows[i + 1].parsedData.startLevel])));
+        // Keep edits local to the popup. Toggling the batch off restores the single item.
+        const batch = mooncakeLootBatchPlan(initialData.rows);
+        const last = initialData.rows.at(-1).config;
+        const single = {
+            target: initialData.targetLevel, success: initialData.success, protectAt: null,
+            targetEdited: !!last.hasCustomTarget, successEdited: !!last.hasCustomSuccess
+        };
+        let state = single;
 
         const marketData = getMarketData();
         if (!marketData) {
@@ -12181,37 +12207,67 @@
                 return '<div class="Item_itemContainer__x7kH1" style="margin:0">' + icon.outerHTML + '</div>';
             }).join('') + '</div>';
 
-        const updateDisplay = () => {
+        const amount = mooncakeLootAmount;
+        const updateDisplay = (totals = null) => {
+            const multiMode = state !== single;
+            const simulateSuccess = state.success && (state.successEdited || state.targetEdited || multiMode && state.count !== batch.count);
             const data = calculateMergeEconomics(
-                initialData, currentTargetLevel, currentSuccess, currentProtectAt, marketData,
-                { multiMode: currentMultiMode, separate: separate && !currentMultiMode }
+                initialData, state.target, state.success, state.protectAt, marketData,
+                { multiMode, batch, completedCount: state.count, simulateSuccess }
             );
             if (!data) {
                 alert(isZH ? '缺报价，无法估算强化成本。' : 'Missing quotes for this route.');
                 return;
             }
-            renderMergePopup(data, currentTargetLevel, currentSuccess, currentProtectAt);
+            if (totals) totals.innerHTML = renderMergeTable(data);
+            else renderMergePopup(data, multiMode);
         };
 
         updateDisplay();
 
-        function renderMergePopup(data, targetLevel, success, protectAt) {
+        function renderMergeTable(data) {
             const {
-                itemName, actualMaterialCost, actualProtectCost, actualProtectCount,
+                actualMaterialCost, actualProtectCost, actualProtectCount,
                 expectedMaterialCost, expectedProtectCost, expectedProtectCount,
                 originalCost, finalValue, profit, expectedProfit, expectedHourlyWage,
                 expectedActions, actualTotalCost, expectedTotalCost, actualHourlyWage,
-                completedCount, unitFinalValue, netFinalValue, diff
+                targetLevel, completedCount, incompleteCount, unitFinalValue, netFinalValue, diff, simulateSuccess
             } = data;
-            const amount = n => n == null ? '—' : formatNumber(n);
             const hourly = n => n == null ? '—' : mooncakeFormatHourlyWageWithStyle(n);
             const diffColor = diff == null ? '#aaa' : diff >= 0 ? '#ff7777' : '#7ae5a0';
+            const unavailable = [
+                actualProtectCount == null ? '掉落数量不完整' : originalCost == null ? '起始装备缺价' :
+                    actualProtectCost == null || expectedProtectCost == null ? '保护物缺价' : '',
+                !incompleteCount && (finalValue == null || data.expectedNet == null)
+                    ? (simulateSuccess ? '+' + targetLevel + ' ' : '') + '成品缺价' : '',
+                data.duration > 0 ? '' : '缺少时长'
+            ].filter(Boolean).join(' · ');
+            const finalValueText = finalValue == null ? '—' :
+                (completedCount > 1 && unitFinalValue != null ? amount(unitFinalValue) + ' × ' + completedCount + ' = ' : '') +
+                amount(finalValue) + ' (税后 ' + amount(netFinalValue) + ')';
+            const cells = (label, actual, expected) => `<tr><td>${label}</td><td>${actual}</td><td>${expected}</td></tr>`;
+            const profitCell = n => n == null ? '—' : formatNumberWithStyle(n);
+            return `<div style="overflow-x:auto"><table class="mc-loot-summary">
+                    <tr><th>收益成本分析</th><th>${simulateSuccess ? '模拟估值' : '记录估值'}</th><th>预期</th></tr>
+                    ${cells('装备成本',amount(originalCost),amount(originalCost))}
+                    ${cells('材料成本',amount(actualMaterialCost) + ' / ' + data.totalEnhanceCount,amount(expectedMaterialCost) + ' / ' + Math.round(expectedActions))}
+                    ${cells(data.complete ? '保护成本' : '保护成本（推算）',amount(actualProtectCost) + ' / ' + (actualProtectCount ?? '—') + '个',amount(expectedProtectCost) + ' / ' + expectedProtectCount.toFixed(2) + '个')}
+                    ${cells('成本合计',amount(actualTotalCost),amount(expectedTotalCost))}
+                    ${diff == null ? '' : cells(diff >= 0 ? t.aboveExpected : t.belowExpected,'<span style="color:' + diffColor + '">' + amount(Math.abs(diff)) + '</span>', '—')}
+                    ${cells('最终价值',finalValueText,data.expectedNet == null ? '—' : '税后 ' + amount(data.expectedNet))}
+                    ${cells('收益',profitCell(profit),profitCell(expectedProfit))}
+                    ${cells('工时费/h',hourly(actualHourlyWage),hourly(expectedHourlyWage))}
+                </table></div>
+                ${unavailable ? '<div style="color:#ffd083;font-size:12px;margin-top:6px">' + unavailable + '</div>' : ''}`;
+        }
+
+        function renderMergePopup(data, multiMode) {
+            const { itemName, targetLevel } = data;
+            const { protectAt, success } = state;
             const protectionNames = [...new Set(data.costs.map(mooncakeLootProtectionName))];
             const protectionLabel = mooncakeEscapeHtml(protectionNames.join(' / '));
             const summary = data.noProtection ? '' : ' · ' + mooncakeLootProtectionText(data);
-            const unavailable = actualProtectCount == null ? '掉落数量不完整' :
-                actualTotalCost == null || expectedTotalCost == null ? '成本缺价' :
-                finalValue == null ? '未全部达标或缺少成品报价' : !(data.duration > 0) ? '时长缺失' : '';
+            const countHint = '自动估计 ' + batch.count + ' 件。调多时按首件补算底子，调少时按时间先后取底子。';
 
             const durationSeconds = Math.round(data.duration || 0);
             const hours = Math.floor(durationSeconds / 3600);
@@ -12219,12 +12275,6 @@
             const seconds = durationSeconds % 60;
             const durationText = data.duration > 0 ?
                 (hours ? hours + 'h ' : '') + (minutes || hours ? minutes + 'm ' : '') + seconds + 's' : '—';
-
-            // 计算记录数量
-            const recordCount = data.recordCount;
-            const finalValueText = finalValue == null ? '—' :
-                (currentMultiMode ? amount(unitFinalValue) + ' × ' + completedCount + ' = ' : '') +
-                amount(finalValue) + ' (税后 ' + amount(netFinalValue) + ')';
 
             // 移除旧的弹出框（如果存在）
             const oldPopup = document.querySelector('.merge-result-popup');
@@ -12262,22 +12312,20 @@
 
             const defaults = [...new Set(data.costs.map((cost, i) =>
                 cost.noProtection ? '无' : '+' + (data.rows[i].config.protectAt ?? cost.autoProtect)))];
-            const autoLabel = defaults.length === 1 ? '沿用记录 (' + defaults[0] + ')' : '沿用各行';
+            const autoLabel = defaults.length === 1 ? '自动 (' + defaults[0] + ')' : '自动（各行）';
             let protectOptions = '<option value="auto">' + autoLabel + '</option>';
             for (let i = 2; i <= targetLevel; i++) {
                 const selected = i === protectAt ? 'selected' : '';
                 protectOptions += `<option value="${i}" ${selected}>+${i}</option>`;
             }
 
-            const cells = (label, actual, expected) => `<tr><td>${label}</td><td>${actual}</td><td>${expected}</td></tr>`;
-            const profitCell = n => n == null ? '—' : formatNumberWithStyle(n);
-            const disabled = separate || currentMultiMode ? 'disabled' : '';
             const details = data.costs.map((cost, i) => {
                 const row = data.rows[i];
                 const text = [
                     '#' + (i + 1), mooncakeLootProtectionName(cost),
                     cost.noProtection ? '' : '+' + cost.protectAt + ' 保',
                     cost.noProtection ? '' : mooncakeLootProtectionText(cost),
+                    mooncakeLootConfirmedProtectionText(cost),
                     cost.noProtection ? '' : '单价 ' + amount(cost.unit || null) + '，合计 ' + amount(cost.actualProtectCost),
                     cost.covered ? '已记录 ' + cost.covered + '/' + row.parsedData.enhanceCount : '',
                     row.parsedData.rawRecord ? '' : '保护物按当前推荐'
@@ -12288,7 +12336,8 @@
                 <style>
                   .merge-result-popup label,.mc-merge-tools{display:flex;align-items:center;gap:5px}
                   .mc-merge-tools{background:#ffffff0a;padding:8px;gap:8px 15px;flex-wrap:wrap;margin-bottom:10px}
-                  .mc-merge-tools select{background:#2b2e39;color:inherit;border:1px solid #565a68;border-radius:4px;padding:3px}
+                  .mc-merge-tools select,.mc-merge-tools input[type=number]{background:#2b2e39;color:inherit;border:1px solid #565a68;border-radius:4px;padding:3px}
+                  .mc-merge-tools input[type=number]{width:5.5em;text-align:center;font-variant-numeric:tabular-nums}
                   .mc-merge-tools select:disabled{opacity:.55}
                   .mc-loot-summary{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}
                   .mc-loot-summary :is(th,td){padding:5px 4px;text-align:right;white-space:nowrap}
@@ -12298,49 +12347,24 @@
                   .merge-result-popup summary{cursor:pointer;color:#a5e2c3}
                 </style>
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px">
-                    <strong style="font-size:16px">合并 ${recordCount} 行 · ${mooncakeEscapeHtml(itemName)}</strong>
+                    <strong style="font-size:16px">合并 ${data.recordCount} 行 · ${mooncakeEscapeHtml(itemName)}</strong>
                     <button class="merge-popup-close" style="background:#843e48;color:white;border:0;border-radius:4px;padding:5px 10px">关闭</button>
                 </div>
                 <div class="mc-merge-tools">
-                    <label ${currentMultiMode ? 'style="display:none"' : ''}>核算方式
-                        <select class="merge-mode-select" ${currentMultiMode ? 'disabled' : ''}>
-                            <option value="continued">单件续强</option>
-                            <option value="separate" ${separate && !currentMultiMode ? 'selected' : ''}>逐行独立</option>
-                        </select>
-                    </label>
-                    <div style="display:${separate && !currentMultiMode ? 'none' : 'contents'}">
-                        <label>${t.target}<select class="merge-target-select" ${disabled}>${targetOptions}</select></label>
-                        <label>${t.protectLevel}<select class="merge-protect-select" ${data.noProtection ? 'disabled' : ''}>${protectOptions}</select></label>
-                        <label><input type="checkbox" class="merge-success-checkbox" ${success ? 'checked' : ''} ${disabled}>${t.treatAsSuccess}</label>
-                    </div>
-                    <label title="${multiEligible ? '按最高等级的出现次数估算成品件数' : multiUnavailableTitle}">
-                        <input type="checkbox" class="merge-multi-checkbox" ${currentMultiMode ? 'checked' : ''} ${multiEligible ? '' : 'disabled'}>
-                        多件模式${multiEligible ? '（' + initialData.highestObservedCount + '件）' : ''}
-                    </label>
+                    <label>${t.target}<select class="merge-target-select">${targetOptions}</select></label>
+                    <label title="自动沿用各行保护设置">${t.protectLevel}<select class="merge-protect-select" ${data.noProtection ? 'disabled' : ''}>${protectOptions}</select></label>
+                    <label title="手动勾选后按目标等级模拟出售，保留已记录的消耗和时间"><input type="checkbox" class="merge-success-checkbox" ${success ? 'checked' : ''}>${t.treatAsSuccess}</label>
+                    <label title="默认按一件续强，勾选后自动估计件数，可手动修改"><input type="checkbox" class="merge-multi-checkbox" ${multiMode ? 'checked' : ''}>多件模式</label>
+                    ${multiMode ? `<label title="${countHint}">件数<input class="merge-count" type="number" min="1" step="1" value="${state.count}"></label>` : ''}
                 </div>
                 <div style="font-size:13px">
-                    总强化次数 ${data.totalEnhanceCount}　总持续时间 ${durationText}　${currentMultiMode || separate ? '达标 ' + completedCount + ' 件' : ''}
+                    总强化次数 ${data.totalEnhanceCount}　总持续时间 ${durationText}
                     ${dropsHtml}
                     <details style="line-height:1.65;margin:5px 0 10px">
-                        <summary>${protectionLabel}${summary}</summary>
+                        <summary title="保护数量含节用次数。节用按当前配装和保护物现价估算，成本只扣已确认的节用。">${protectionLabel}${summary}</summary>
                         <div style="max-height:140px;overflow:auto;color:#c8cddd">${details}</div>
                     </details>
-                    <div style="overflow-x:auto"><table class="mc-loot-summary">
-                        <tr><th>收益成本分析</th><th>记录估值</th><th>预期</th></tr>
-                        ${cells('装备成本',amount(originalCost),amount(originalCost))}
-                        ${cells('材料成本',amount(actualMaterialCost) + ' / ' + data.totalEnhanceCount,amount(expectedMaterialCost) + ' / ' + Math.round(expectedActions))}
-                        ${cells(data.complete ? '保护成本' : '保护成本（推算）',amount(actualProtectCost) + ' / ' + (actualProtectCount ?? '—') + '个',amount(expectedProtectCost) + ' / ' + expectedProtectCount.toFixed(2) + '个')}
-                        ${cells('成本合计',amount(actualTotalCost),amount(expectedTotalCost))}
-                        ${diff == null ? '' : cells(diff >= 0 ? t.aboveExpected : t.belowExpected,'<span style="color:' + diffColor + '">' + amount(Math.abs(diff)) + '</span>', '—')}
-                        ${cells('最终价值',finalValueText,data.expectedNet == null ? '—' : '税后 ' + amount(data.expectedNet))}
-                        ${cells('收益',profitCell(profit),profitCell(expectedProfit))}
-                        ${cells('工时费/h',hourly(actualHourlyWage),hourly(expectedHourlyWage))}
-                    </table></div>
-                    <div style="color:#afb7cd;font-size:12px;margin-top:8px;line-height:1.5">
-                        ${unavailable ? '<span style="color:#ffd083">' + unavailable + '，相关项目留空。</span>' : ''}
-                        ${currentMultiMode ? '按最高等级出现次数计件。' : separate ? '每行单独计入起始装备，保留各行目标和起保设置。' : '按时间顺序续强，只计一次底子，预期参考首段方案。'}
-                        按现价估值，节用只扣已确认部分。— 表示未知。
-                    </div>
+                    <div class="mc-merge-totals">${renderMergeTable(data)}</div>
                 </div>`;
 
             // 添加点击外部关闭功能
@@ -12378,11 +12402,8 @@
             const protectSelect = popup.querySelector('.merge-protect-select');
             const successCheckbox = popup.querySelector('.merge-success-checkbox');
             const multiCheckbox = popup.querySelector('.merge-multi-checkbox');
-            popup.querySelector('.merge-mode-select').addEventListener('change', e => {
-                separate = e.target.value === 'separate';
-                currentProtectAt = null;
-                updateDisplay();
-            });
+            const countInput = popup.querySelector('.merge-count');
+            const totals = popup.querySelector('.mc-merge-totals');
 
             targetSelect.addEventListener('change', async () => {
                 const target = Number(targetSelect.value);
@@ -12392,43 +12413,59 @@
                         startLevels: data.rows.map(row => row.parsedData.startLevel), isCurrent
                     });
                     if (!isCurrent()) return;
-                    if (!ready) { targetSelect.value = String(currentTargetLevel); return; }
+                    if (!ready) { targetSelect.value = String(targetLevel); return; }
                     initialData.warmLevel = target;
                 }
-                const lastEnd = data.costs.at(-1).observedEnd;
-                currentSuccess = (lastEnd ?? initialData.highestObservedLevel) >= target;
-                currentTargetLevel = target;
-                currentProtectAt = null;
+                state.target = target;
+                state.targetEdited = true;
+                if (state.protectAt > target) state.protectAt = null;
+                if (!state.successEdited && !state.success) {
+                    state.success = (data.costs.at(-1).observedEnd ?? batch.level) >= target;
+                }
                 updateDisplay();
             });
 
             protectSelect.addEventListener('change', () => {
                 const value = protectSelect.value;
-                currentProtectAt = value === 'auto' ? null : parseInt(value);
+                state.protectAt = value === 'auto' ? null : Number(value);
                 updateDisplay();
             });
 
             successCheckbox.addEventListener('change', () => {
-                currentSuccess = successCheckbox.checked;
-                if (!currentSuccess) currentMultiMode = false;
+                state.success = successCheckbox.checked;
+                state.successEdited = true;
+                updateDisplay(totals);
+            });
+
+            multiCheckbox.addEventListener('change', () => {
+                state = single;
+                if (multiCheckbox.checked) {
+                    state = { ...single, count: batch.count };
+                    if (!state.targetEdited && batch.count > 1 && batch.canUsePeak) {
+                        state.target = batch.level;
+                        if (state.protectAt > state.target) state.protectAt = null;
+                    }
+                    if (!state.successEdited && !state.targetEdited) {
+                        state.success = batch.ends.every((n, i) => !n ||
+                            (data.costs[i].observedEnd ?? (data.rows[i].parsedData.drops[state.target] ? state.target : 0)) >= state.target);
+                    }
+                }
                 updateDisplay();
             });
 
-            if (multiCheckbox) {
-                multiCheckbox.addEventListener('change', () => {
-                    currentProtectAt = null;
-                    if (multiCheckbox.checked) {
-                        targetBeforeMulti = currentTargetLevel;
-                        successBeforeMulti = currentSuccess;
-                        currentMultiMode = true;
-                        currentTargetLevel = initialData.highestObservedLevel;
-                        currentSuccess = true;
-                    } else {
-                        currentMultiMode = false;
-                        currentTargetLevel = targetBeforeMulti;
-                        currentSuccess = successBeforeMulti;
+            if (countInput) {
+                countInput.addEventListener('keydown', e => {
+                    if (e.key === 'Enter') countInput.blur();
+                });
+                countInput.addEventListener('change', () => {
+                    const count = countInput.valueAsNumber;
+                    if (!Number.isSafeInteger(count) || count < 1 || count === state.count) {
+                        countInput.value = String(state.count);
+                        return;
                     }
-                    updateDisplay();
+                    state.count = count;
+                    // Replacing the input on blur would cancel a click on the next control.
+                    updateDisplay(totals);
                 });
             }
         }
@@ -16976,7 +17013,7 @@
         const pieces = options.pieces ?? 1;
         const validDrops = !!rawRecord || Object.values(drops).reduce((n, count) => n + count, 0) === enhanceCount;
         const observedEnd = ledger?.endLevel ?? (validDrops && enhanceCount === 1 ? Number(Object.keys(drops)[0]) : null);
-        const end = observedEnd ?? (drops[options.nextStart] ? options.nextStart : config.success ? target : null);
+        const end = observedEnd ?? options.batchEnd ?? (drops[options.nextStart] ? options.nextStart : config.success ? target : null);
         const covered = ledger?.covered || 0;
         const complete = noProtection || !!ledger?.complete;
         const saved = ledger?.saved || 0;
@@ -16991,27 +17028,49 @@
         const actualProtectCost = actualProtectCount == null || (actualProtectCount && !(unit > 0)) ? null : actualProtectCount * unit;
         const actualTotalCost = actualProtectCost == null ? null : actualMaterialCost + actualProtectCost;
 
-        const sim = target > startLevel
-            ? Enhancelate(itemHrid, target, Math.min(protectAt, target), null, startLevel)
+        const expectedTarget = options.expectedTarget ?? target;
+        const expectedProtectAt = noProtection ? expectedTarget : Math.min(protectAt, expectedTarget);
+        const sim = expectedTarget > startLevel
+            ? Enhancelate(itemHrid, expectedTarget, expectedProtectAt, null, startLevel)
             : { actions: 0, protectCount: 0 };
-        const expectedProtectCount = noProtection ? 0 : mooncakeProtectionConsumption(sim.protectCount, protectionHrid);
+        // Display the theoretical saving on all triggers, independently of the
+        // observed inventory debits used for cost and hourly earnings above.
+        const conservation = noProtection || protectionHrid === '/items/philosophers_mirror'
+            ? 0 : getPlayerEnhanceParams().conservation;
+        const savingRate = Number.isFinite(conservation) ? Math.max(0, Math.min(100, conservation)) : null;
+        const estimatedSaved = triggered === 0 ? 0 : triggered == null || savingRate == null ? null : triggered * savingRate / 100;
+        const estimatedSavings = estimatedSaved === 0 ? 0 : estimatedSaved != null && unit > 0 ? estimatedSaved * unit : null;
+        const expectedProtectCount = noProtection ? 0 : mooncakeProtectionConsumption(sim.protectCount, protectionHrid, conservation ?? 0);
         const expectedProtectCost = expectedProtectCount > 0 && !(unit > 0) ? null : expectedProtectCount * unit;
         const expectedMaterialCost = strategy.perActionCost * sim.actions;
         const expectedTotalCost = expectedProtectCost == null ? null : expectedMaterialCost + expectedProtectCost;
         return {
             protectionHrid, level, unit, protectAt, autoProtect, noProtection, observedEnd, covered, complete,
-            saved, triggered, actualProtectCount, actualMaterialCost, actualProtectCost, actualTotalCost,
+            saved, triggered, savingRate, estimatedSaved, estimatedSavings,
+            actualProtectCount, actualMaterialCost, actualProtectCost, actualTotalCost,
             expectedActions: sim.actions, expectedProtectCount, expectedMaterialCost, expectedProtectCost, expectedTotalCost
         };
     }
 
-    function mooncakeLootProtectionText(cost) {
+    function mooncakeLootProtectionText(cost, showCount = true) {
         if (cost.noProtection) return isZH ? '未选保护' : 'No protection';
-        const { complete, covered, triggered, actualProtectCount, saved } = cost;
-        if (actualProtectCount == null) return isZH ? '掉落数量不完整' : 'Incomplete drops';
-        const savedText = complete ? saved : saved && covered ? '≥' + saved : '—';
-        if (isZH) return (complete ? '触发 ' + triggered + ' · 实扣 ' : '估扣 ') + actualProtectCount + ' · 节用 ' + savedText;
-        return (complete ? 'Triggered ' + triggered + ' · Used ' : 'Est. used ') + actualProtectCount + ' · Saved ' + savedText;
+        const { triggered, estimatedSaved, estimatedSavings } = cost;
+        if (triggered == null) return isZH ? '掉落数量不完整' : 'Incomplete drops';
+        const prefix = showCount ? (isZH ? '保护数量 ' : 'Protections ') + triggered + ' · ' : '';
+        const label = prefix + (isZH ? '估计节用 ' : 'Est. saved ');
+        if (estimatedSaved == null) return label + '—';
+        const count = estimatedSaved > 0 && estimatedSaved < .01 ? '＜0.01' : Number(estimatedSaved.toFixed(2));
+        const value = estimatedSavings == null ? '—' : estimatedSavings > 0 && estimatedSavings < 10000
+            ? '＜0.01M' : (estimatedSavings / 1e6).toFixed(2) + 'M';
+        if (!showCount) return label + count + (isZH ? ' 个（' + value + '）' : ' items (' + value + ')');
+        return label + count + (isZH ? ' 个 ' : ' items ') + value;
+    }
+
+    function mooncakeLootConfirmedProtectionText(cost) {
+        if (!cost.covered) return '';
+        const used = cost.complete ? cost.triggered - cost.saved : null;
+        if (isZH) return (used == null ? '' : '实扣 ' + used + ' 个 · ') + '已确认节用 ' + cost.saved + ' 个';
+        return (used == null ? '' : 'Used ' + used + ' · ') + 'Confirmed saves ' + cost.saved;
     }
 
     function mooncakeLootProtectionName(cost) {
@@ -17035,6 +17094,43 @@
 
     // 存储每个掉落记录的配置
     const lootConfigs = new WeakMap();
+
+    function mooncakeLootAmount(n) {
+        return Number.isFinite(n) ? formatNumber(n) : '—';
+    }
+
+    function mooncakeLootCostSummary(cost, success, evidence) {
+        const color = delta => delta > 0 ? '#ff8181' : delta < 0 ? '#89e3a7' : '#d5dbe6';
+        const compare = (label, actual, expected) => {
+            const goal = t.expected + ' ' + mooncakeLootAmount(expected);
+            const title = label + ' · ' + goal;
+            if (!Number.isFinite(actual)) return `<span title="${title}">${label} —</span>`;
+            const ratio = expected > 0 && Number.isFinite(expected) ? actual / expected : null;
+            let text = goal;
+            if (Number.isFinite(ratio)) {
+                const multiple = ratio > 0 && ratio < .005 ? '＜0.01' : ratio.toFixed(2);
+                text = 'x ' + multiple;
+            }
+            const tint = color(Number.isFinite(expected) ? actual - expected : 0);
+            return `<span title="${title}">${label} ${formatNumber(actual)}<span style="color:${tint};font-size:.92em">${isZH ? '（' + text + '）' : ' (' + text + ')'}</span></span>`;
+        };
+        const { actualTotalCost, expectedTotalCost } = cost;
+        // Compare the two totals directly, before rounding either component.
+        const diff = actualTotalCost == null || expectedTotalCost == null ? null : actualTotalCost - expectedTotalCost;
+        let difference = '';
+        if (Number.isFinite(diff)) {
+            const even = Math.abs(diff) < .0005; // Below the smallest displayed coin fraction.
+            const label = even ? (isZH ? '与期望持平' : 'As expected') :
+                (diff > 0 ? t.aboveExpected : t.belowExpected) + ' ' + formatNumber(Math.abs(diff));
+            difference = `<span style="color:${color(even ? 0 : diff)}">${success ? '' : isZH ? '目前' : 'So far: '}${label}</span>`;
+        }
+        return `
+            ${compare(t.material, cost.actualMaterialCost, cost.expectedMaterialCost)}
+            ${cost.noProtection ? '' : compare(t.protection, cost.actualProtectCost, cost.expectedProtectCost)}
+            <span title="${evidence}" style="color:#9fdfd0">${mooncakeLootProtectionText(cost, false)}</span>
+            <span style="font-weight:600">${compare(t.total, actualTotalCost, expectedTotalCost)}</span>
+            ${difference}`;
+    }
 
     function displayEnhancementInfo(lootElement, parsedData, analysisResult, marketData, customConfig = null) {
         const { itemHrid, startLevel, rawRecord } = parsedData;
@@ -17094,19 +17190,14 @@
             if (titleSpan) {
                 const warning = document.createElement('span');
                 warning.className = 'enhancement-title-info';
-                const confirmed = ledger?.complete ? mooncakeLootProtectionText({ ...ledger, actualProtectCount: ledger.consumed }) + ' · ' : '';
+                const confirmed = ledger?.covered ? mooncakeLootConfirmedProtectionText(ledger) + ' · ' : '';
                 warning.textContent = '　' + confirmed + (isZH ? '报价不足，暂无法估算' : 'Missing quotes');
                 titleSpan.after(warning);
             }
             return;
         }
         const { actualTotalCost, expectedTotalCost, protectAt } = cost;
-        const amount = n => n == null ? '—' : formatNumber(n);
-        const color = (n, goal) => n == null || goal == null || n === goal ? '#d5dbe6' : n > goal ? '#ff8181' : '#89e3a7';
-        const compare = (label, n, goal) => {
-            const ratio = n != null && goal > 0 ? (n / goal).toFixed(2) + 'x ' : '';
-            return `<span style="color:${color(n, goal)}">${label} ${amount(n)} <span style="opacity:.83">(${ratio}${amount(goal)})</span></span>`;
-        };
+        const amount = mooncakeLootAmount;
         const uniqueId = `elt-${Date.now()}-${Math.random().toString(36).slice(2)}`;
         const recommended = !rawRecord && !cost.noProtection;
         const name = mooncakeEscapeHtml(mooncakeLootProtectionName(cost));
@@ -17114,21 +17205,18 @@
         const missingProtectionLabel = isZH ? '保护物缺卖价' : 'No protection ask';
         const evidence = cost.noProtection ? '' : [
             recommended ? (isZH ? '推荐保护物' : 'Suggested') : (isZH ? '记录保护物' : 'Recorded'),
-            name, cost.unit > 0 ? '× ' + amount(cost.unit) : missingProtectionLabel,
-            isZH ? '按当前卖价估值' : 'Current ask',
+            name, cost.unit > 0 ? (isZH ? '当前卖价 ' : 'Current ask ') + amount(cost.unit) : missingProtectionLabel,
+            isZH ? '保护数量 ' + (cost.triggered ?? '—') + '（触发次数）' : 'Protections triggered ' + (cost.triggered ?? '—'),
+            cost.savingRate == null ? '' : (isZH ? '当前配装理论节用率 ' : 'Current theoretical saving rate ') + cost.savingRate + '%',
             isZH ? '已记录 ' + cost.covered + '/' + parsedData.enhanceCount : 'Tracked ' + cost.covered + '/' + parsedData.enhanceCount,
-            cost.complete ? '' : isZH ? '按等级分布估算，跳级和未完成会影响结果。只减已确认节用。' :
-                'Estimated from levels. Jumps and unfinished attempts can affect the result. Only confirmed saves are deducted.'
+            mooncakeLootConfirmedProtectionText(cost),
+            cost.complete ? '' : isZH ? '保护数量按等级分布估算，跳级和未完成会影响结果' :
+                'Protection count estimated from levels. Jumps and unfinished attempts can affect the result',
+            isZH ? '保护成本只扣已确认的节用。' : 'Only confirmed saves are deducted.'
         ].filter(Boolean).join(' · ');
-        const statusText = config.hasCustomSuccess ? (success ? t.success : t.failure) :
-            !success ? (isZH ? '未达标' : 'Not reached') :
-            cost.observedEnd != null && (ledger?.targetLevel || config.hasCustomTarget)
-                ? (isZH ? '已达标' : 'Reached') : (isZH ? '按达标估算' : 'Assumed reached');
-        const spend = cost.complete ? t.total : (isZH ? '估算消耗' : 'Est. spend');
-        const protection = cost.noProtection ? '' : compare(t.protection, cost.actualProtectCost, cost.expectedProtectCost);
-        const diff = actualTotalCost == null || expectedTotalCost == null ? null : actualTotalCost - expectedTotalCost;
-        const diffText = success && diff != null
-            ? `<span style="color:${color(diff, 0)}">${diff >= 0 ? t.aboveExpected : t.belowExpected} ${amount(Math.abs(diff))}</span>` : '';
+        const statusSource = config.hasCustomSuccess ? (isZH ? '手动设置' : 'Set manually') :
+            ledger?.endLevel != null ? (isZH ? '按结束等级判断' : 'Based on the final level') :
+            (isZH ? '按掉落等级推断' : 'Inferred from drops');
         const superMode = startLevel > 0 && startLevel >= getSuperEnhanceMinLevel();
         let valuation = '';
         if (superMode) {
@@ -17147,14 +17235,12 @@
             titleSpan.parentElement.querySelector('.enhancement-title-info')?.remove();
             const titleInfo = document.createElement('span');
             titleInfo.className = 'enhancement-title-info';
-            titleInfo.style.cssText = 'display:inline-flex;align-items:center;flex-wrap:wrap;gap:3px 9px;margin-left:8px;max-width:100%;font-variant-numeric:tabular-nums';
+            titleInfo.style.cssText = 'display:inline-flex;align-items:center;flex-wrap:wrap;gap:3px 9px;margin-left:8px;min-width:0;max-width:calc(100% - 8px);font-variant-numeric:tabular-nums';
             titleInfo.innerHTML = `
-                <span style="color:${success ? '#89e3a7' : '#eebc82'}">[${statusText}]</span>
-                ${superMode ? '' : compare(t.material, cost.actualMaterialCost, cost.expectedMaterialCost) + protection}
-                <span title="${evidence}" style="color:#9fdfd0">${mooncakeLootProtectionText(cost)}</span>
+                <span title="${t.target} +${targetLevel} · ${statusSource}" style="color:${success ? '#89e3a7' : '#eebc82'}">[${success ? t.success : t.failure}]</span>
+                ${mooncakeLootCostSummary(cost, success, evidence)}
                 ${missingProtection ? '<span style="color:#ffd083">' + missingProtectionLabel + '</span>' : ''}
-                ${superMode ? '<span>' + t.superSpend + ' ' + amount(actualTotalCost) + '</span>' + valuation :
-                    compare(spend, actualTotalCost, expectedTotalCost) + diffText}
+                ${valuation}
                 <button class="enhancement-toggle-settings" style="margin-left: 8px; background: rgba(100,100,100,0.5); border: 1px solid #666; border-radius: 4px; color: #ccc; cursor: pointer; padding: 1px 6px; font-size: 12px; width: 20px; height: 20px; display: inline-flex; align-items: center; justify-content: center; vertical-align: middle;">⚙</button>
                 <button class="enhancement-add-to-merge" style="margin-left: 4px; background: rgba(100,100,100,0.5); border: 1px solid #666; border-radius: 4px; color: #ccc; cursor: pointer; padding: 1px 6px; font-size: 12px; width: 20px; height: 20px; display: inline-flex; align-items: center; justify-content: center; vertical-align: middle;">+</button>
             `;
@@ -17285,9 +17371,10 @@
                     <input type="checkbox" id="${uniqueId}-success" ${success ? 'checked' : ''} style="margin: 0;">
                     ${t.treatAsSuccess}
                 </label>
-                <span style="margin-left: 8px; font-size: 11px; color: #888;">
-                    ${t.expected} ${amount(expectedTotalCost)}
-                </span>
+            </div>
+            <div style="color:#d5dbe6;margin-top:5px">
+                ${isZH ? '达标期望' : 'Expected to reach target'} · ${t.material} ${amount(cost.expectedMaterialCost)} + ${t.protection} ${amount(cost.expectedProtectCost)} = ${t.total} ${amount(expectedTotalCost)}
+                ${isZH ? '（不含起始装备）' : '(excludes starting gear)'}
             </div>
             <div style="color:#b8cbd5;margin-top:5px">${evidence}</div>
         `;
