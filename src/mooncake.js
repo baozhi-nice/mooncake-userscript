@@ -12031,12 +12031,35 @@
             if (left && right) return Date.parse(left.startTime) - Date.parse(right.startTime);
             return a.element.compareDocumentPosition(b.element) & 4 ? 1 : -1;
         }).map(e => e.data);
-        const last = rows.at(-1).config;
         showMergeResultPopup({
             rows, itemName: firstItemName, itemHrid: firstItemHrid, recordCount: rows.length,
             totalEnhanceCount, warmLevel, mergedDrops,
-            targetLevel: last.targetLevel, success: last.success
+            ...mooncakeMergedLootDefaults(rows, mergedDrops, getGlobalPreferenceLevels())
         });
+    }
+
+    function mooncakeMergedLootDefaults(rows, mergedDrops, preferenceLevels) {
+        const { parsedData, config } = rows.at(-1);
+        const last = { targetLevel: config.targetLevel, success: config.success };
+        if (rows.length === 1 || config.hasCustomTarget) return last;
+
+        // A peak reached before a later attempt, or visited repeatedly, is
+        // intermediate for a single continued item. Batch counts stay separate.
+        const { maxLevel, maxLevelCount } = analyzeEnhancementResult({ drops: mergedDrops });
+        const ledger = parsedData.rawRecord && mooncakeLootLedgerFor(parsedData.rawRecord);
+        const earlierPeak = maxLevelCount > (parsedData.drops[maxLevel] || 0);
+        // A recorded final jump can exceed its intended goal. A higher peak
+        // from an earlier interval cannot be explained by that jump.
+        if (ledger?.targetLevel && !(earlierPeak && maxLevel > ledger.targetLevel)) return last;
+        const end = ledger?.endLevel ?? (parsedData.enhanceCount === 1 ? Number(Object.keys(parsedData.drops)[0]) : null);
+        const finishedAtPeak = end != null ? end === maxLevel :
+            maxLevelCount === 1 && !earlierPeak;
+        const minimum = Math.max(maxLevel + (finishedAtPeak ? 0 : 1),
+            ...rows.map(row => Math.max(row.parsedData.startLevel + 1, row.config.targetLevel)));
+        const targetLevel = Math.min(20, applyPreferredTarget({ targetLevel: minimum }, preferenceLevels).targetLevel);
+        const success = config.hasCustomSuccess ? config.success :
+            end != null ? end >= targetLevel : finishedAtPeak && maxLevel >= targetLevel && config.success;
+        return { targetLevel, success };
     }
 
     function getMergeEquipmentUnitCost(itemHrid, startLevel, marketData) {
@@ -12191,7 +12214,7 @@
             template = source?.querySelector('[class*="Item_item__"]');
             if (template) break;
         }
-        const dropsHtml = '<div style="display:flex;gap:4px;overflow-x:auto;padding:6px 0">' +
+        const dropsHtml = '<div class="mc-merge-drops">' +
             Object.entries(initialData.mergedDrops).map(([level, count]) => {
                 if (!template) return '<span style="white-space:nowrap;padding:4px">+' + level + ' × ' + count + '</span>';
                 const icon = template.cloneNode(true);
@@ -12242,16 +12265,22 @@
                     ? (simulateSuccess ? '+' + targetLevel + ' ' : '') + '成品缺价' : '',
                 data.duration > 0 ? '' : '缺少时长'
             ].filter(Boolean).join(' · ');
+            // Keep each amount and its explanation together on wide screens.
+            // Narrow tables put counts and sale details on their own lines.
+            const withCount = (value, count, unit = '') => amount(value) +
+                '<span class="mc-merge-note"><span class="mc-merge-separator"> / </span>' + count +
+                (unit || '<span class="mc-merge-times">次</span>') + '</span>';
             const finalValueText = finalValue == null ? '—' :
-                (completedCount > 1 && unitFinalValue != null ? amount(unitFinalValue) + ' × ' + completedCount + ' = ' : '') +
-                amount(finalValue) + ' (税后 ' + amount(netFinalValue) + ')';
+                (completedCount > 1 && unitFinalValue != null ? '<span class="mc-merge-note">' + amount(unitFinalValue) +
+                    ' × ' + completedCount + '<span class="mc-merge-separator"> = </span></span>' : '') +
+                amount(finalValue) + '<span class="mc-merge-note"> (税后 ' + amount(netFinalValue) + ')</span>';
             const cells = (label, actual, expected) => `<tr><td>${label}</td><td>${actual}</td><td>${expected}</td></tr>`;
             const profitCell = n => n == null ? '—' : formatNumberWithStyle(n);
             return `<div style="overflow-x:auto"><table class="mc-loot-summary">
                     <tr><th>收益成本分析</th><th>${simulateSuccess ? '模拟估值' : '记录估值'}</th><th>预期</th></tr>
                     ${cells('装备成本',amount(originalCost),amount(originalCost))}
-                    ${cells('材料成本',amount(actualMaterialCost) + ' / ' + data.totalEnhanceCount,amount(expectedMaterialCost) + ' / ' + Math.round(expectedActions))}
-                    ${cells(data.complete ? '保护成本' : '保护成本（推算）',amount(actualProtectCost) + ' / ' + (actualProtectCount ?? '—') + '个',amount(expectedProtectCost) + ' / ' + expectedProtectCount.toFixed(2) + '个')}
+                    ${cells('材料成本',withCount(actualMaterialCost, data.totalEnhanceCount),withCount(expectedMaterialCost, Math.round(expectedActions)))}
+                    ${cells(data.complete ? '保护成本' : '保护成本<span class="mc-merge-note">（推算）</span>',withCount(actualProtectCost, actualProtectCount ?? '—', '个'),withCount(expectedProtectCost, expectedProtectCount.toFixed(2), '个'))}
                     ${cells('成本合计',amount(actualTotalCost),amount(expectedTotalCost))}
                     ${diff == null ? '' : cells(diff >= 0 ? t.aboveExpected : t.belowExpected,'<span style="color:' + diffColor + '">' + amount(Math.abs(diff)) + '</span>', '—')}
                     ${cells('最终价值',finalValueText,data.expectedNet == null ? '—' : '税后 ' + amount(data.expectedNet))}
@@ -12266,7 +12295,8 @@
             const { protectAt, success } = state;
             const protectionNames = [...new Set(data.costs.map(mooncakeLootProtectionName))];
             const protectionLabel = mooncakeEscapeHtml(protectionNames.join(' / '));
-            const summary = data.noProtection ? '' : ' · ' + mooncakeLootProtectionText(data);
+            const summary = data.noProtection ? '' : mooncakeLootProtectionText(data).split(' · ')
+                .map(part => '<span> · ' + mooncakeEscapeHtml(part) + '</span>').join('');
             const countHint = '自动估计 ' + batch.count + ' 件。调多时按首件补算底子，调少时按时间先后取底子。';
 
             const durationSeconds = Math.round(data.duration || 0);
@@ -12293,11 +12323,8 @@
                 background: rgba(0, 0, 0, 0.9);
                 border: 1px solid #555;
                 border-radius: 10px;
-                padding: 20px;
                 box-sizing: border-box;
-                width: min(880px, calc(100vw - 32px));
                 max-width: none;
-                max-height: 80vh;
                 overflow-y: auto;
                 z-index: 10000;
                 color: #e0e0e0;
@@ -12334,8 +12361,11 @@
             }).join('');
             popup.innerHTML = `
                 <style>
+                  .merge-result-popup{padding:20px;width:min(880px,calc(100vw - 32px));max-height:80vh}
+                  .mc-merge-drops{display:flex;gap:4px;overflow-x:auto;padding:6px 0}
                   .merge-result-popup label,.mc-merge-tools{display:flex;align-items:center;gap:5px}
                   .mc-merge-tools{background:#ffffff0a;padding:8px;gap:8px 15px;flex-wrap:wrap;margin-bottom:10px}
+                  .mc-merge-options{display:contents}
                   .mc-merge-tools select,.mc-merge-tools input[type=number]{background:#2b2e39;color:inherit;border:1px solid #565a68;border-radius:4px;padding:3px}
                   .mc-merge-tools input[type=number]{width:5.5em;text-align:center;font-variant-numeric:tabular-nums}
                   .mc-merge-tools select:disabled{opacity:.55}
@@ -12344,7 +12374,37 @@
                   .mc-loot-summary :is(th,td):first-child{text-align:left}
                   .mc-loot-summary th{border-bottom:1px solid #ffffff30;color:#c6cbde;font-size:12px}
                   .mc-loot-summary tr:nth-child(5){border-top:1px solid #ffffff30;font-weight:bold}
+                  .mc-merge-times{display:none}
                   .merge-result-popup summary{cursor:pointer;color:#a5e2c3}
+                  @media (max-width:600px){
+                    .merge-result-popup{
+                      width:calc(100% - 12px);padding:8px;max-height:94vh;
+                      max-height:calc(100dvh - 16px - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px));
+                      overflow-wrap:anywhere;-webkit-text-size-adjust:100%
+                    }
+                    .merge-popup-close{flex:none;min-height:34px}
+                    .mc-merge-tools{padding:5px;gap:3px 12px;font-size:13px;margin-bottom:6px}
+                    .mc-merge-options{display:flex;align-items:center;flex-wrap:wrap;gap:3px 10px;flex-basis:100%}
+                    .mc-merge-tools label{gap:4px;min-height:34px;max-width:100%}
+                    .mc-merge-tools :is(select,input[type=number]){box-sizing:border-box;min-width:0;min-height:34px;font-size:16px}
+                    .mc-merge-tools input[type=number]{width:3.5em}
+                    .mc-merge-tools input[type=checkbox]{margin:0;width:18px;height:18px}
+                    .mc-merge-drops{flex-wrap:wrap;overflow:visible}
+                    .mc-merge-drops>*{flex:none;max-width:100%}
+                    .merge-result-popup summary>span{display:inline-block;max-width:100%;margin-left:.3em}
+                    .mc-loot-summary{table-layout:fixed;line-height:1.4}
+                    .mc-loot-summary :is(th,td){white-space:normal;overflow-wrap:anywhere;padding:5px 3px}
+                    .mc-loot-summary th:first-child{width:28%}
+                    .mc-loot-summary tr:last-child td>span{display:inline!important;white-space:normal!important}
+                    .mc-merge-note{display:block;color:#afb7cd;font-size:12px}
+                    .mc-merge-separator{display:none}
+                    .mc-merge-times{display:inline}
+                  }
+                  @media (max-width:350px){
+                    .mc-merge-tools{font-size:12px;column-gap:6px}
+                    .mc-merge-options{column-gap:6px}
+                    .mc-merge-tools label{gap:3px}
+                  }
                 </style>
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px">
                     <strong style="font-size:16px">合并 ${data.recordCount} 行 · ${mooncakeEscapeHtml(itemName)}</strong>
@@ -12353,9 +12413,11 @@
                 <div class="mc-merge-tools">
                     <label>${t.target}<select class="merge-target-select">${targetOptions}</select></label>
                     <label title="自动沿用各行保护设置">${t.protectLevel}<select class="merge-protect-select" ${data.noProtection ? 'disabled' : ''}>${protectOptions}</select></label>
-                    <label title="手动勾选后按目标等级模拟出售，保留已记录的消耗和时间"><input type="checkbox" class="merge-success-checkbox" ${success ? 'checked' : ''}>${t.treatAsSuccess}</label>
-                    <label title="默认按一件续强，勾选后自动估计件数，可手动修改"><input type="checkbox" class="merge-multi-checkbox" ${multiMode ? 'checked' : ''}>多件模式</label>
-                    ${multiMode ? `<label title="${countHint}">件数<input class="merge-count" type="number" min="1" step="1" value="${state.count}"></label>` : ''}
+                    <div class="mc-merge-options">
+                        <label title="手动勾选后按目标等级模拟出售，保留已记录的消耗和时间"><input type="checkbox" class="merge-success-checkbox" ${success ? 'checked' : ''}>${t.treatAsSuccess}</label>
+                        <label title="默认按一件续强，勾选后自动估计件数，可手动修改"><input type="checkbox" class="merge-multi-checkbox" ${multiMode ? 'checked' : ''}>多件模式</label>
+                        ${multiMode ? `<label title="${countHint}">件数<input class="merge-count" type="number" min="1" step="1" value="${state.count}"></label>` : ''}
+                    </div>
                 </div>
                 <div style="font-size:13px">
                     总强化次数 ${data.totalEnhanceCount}　总持续时间 ${durationText}
@@ -16867,6 +16929,40 @@
             `;
 
             wrapper.innerHTML = `
+                <style>
+                    .mc-loot-line{display:inline-flex;align-items:center;flex-wrap:wrap;gap:3px 9px;margin-left:8px;min-width:0;max-width:calc(100% - 8px);font-variant-numeric:tabular-nums}
+                    .mc-loot-line .mc-loot-mobile{display:none}
+                    .mc-loot-line .mc-loot-parts{display:contents}
+                    .mc-loot-line button{background:rgba(100,100,100,.5);border:1px solid #666;border-radius:4px;color:#ccc;cursor:pointer;padding:1px 6px;font-size:12px;width:20px;height:20px;display:inline-flex;align-items:center;justify-content:center;vertical-align:middle}
+                    .mc-loot-line .enhancement-toggle-settings{margin-left:8px}
+                    .mc-loot-line .enhancement-add-to-merge{margin-left:4px}
+                    @media (max-width:600px), (pointer:coarse) and (max-width:960px) and (max-height:500px){
+                        .mc-loot-line{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;grid-template-areas:"state cost details add" "state gain details add";width:100%;max-width:100%;flex-basis:100%;margin:3px 0;gap:1px 8px;font-size:12px;line-height:1.4}
+                        .mc-loot-line .mc-loot-mobile{display:inline}
+                        .mc-loot-line .mc-loot-desktop,.mc-loot-line .mc-loot-parts{display:none}
+                        .mc-loot-line .mc-loot-state{grid-area:state;white-space:nowrap;text-align:center}
+                        .mc-loot-line .mc-loot-state .mc-loot-mobile{display:block;font-weight:700;color:#e2e7ff}
+                        .mc-loot-line .mc-loot-total{grid-area:cost;overflow-wrap:anywhere}
+                        .mc-loot-line .mc-loot-gain{grid-area:gain;color:#bdc6de;overflow-wrap:anywhere}
+                        .mc-loot-line .enhancement-toggle-settings{grid-area:details}
+                        .mc-loot-line .enhancement-add-to-merge{grid-area:add}
+                        .mc-loot-line .mc-loot-ratio{display:inline-block;margin-left:4px}
+                        .mc-loot-line .enhancement-toggle-settings,.mc-loot-line .enhancement-add-to-merge{
+                            margin:0;min-width:30px;width:auto;height:30px;padding:0 6px;box-sizing:border-box;
+                            background:#323950;border-color:#515b77;color:#d6e3ff;touch-action:manipulation
+                        }
+                        .mc-loot-line .enhancement-toggle-settings[aria-expanded="true"]{border-color:#76d9c5;color:#91eedc}
+                        .mc-loot-line .enhancement-add-to-merge{font-size:17px}
+                        .mc-loot-line.is-open .mc-loot-parts{display:flex;grid-column:1/-1;order:2;flex-wrap:wrap;gap:4px 10px;overflow-wrap:anywhere}
+                        .mc-loot-line .mc-loot-warning{grid-column:1/-1;order:1}
+                        .enhancement-loot-tracker-info{overflow-wrap:anywhere}
+                        .enhancement-loot-tracker-info select{font-size:16px!important;min-height:32px}
+                    }
+                    @media (max-width:350px){
+                        .mc-loot-line{column-gap:4px;font-size:11px}
+                        .mc-loot-line .enhancement-toggle-settings{padding:0 4px}
+                    }
+                </style>
                 <button class="elt-global-settings-toggle" style="background: rgba(100,100,100,0.5); border: 1px solid #666; border-radius: 6px; color: #ddd; cursor: pointer; padding: 4px 10px; font-size: 12px;">
                     ⚙️ ${t.globalSettings}
                 </button>
@@ -17045,6 +17141,7 @@
         const expectedMaterialCost = strategy.perActionCost * sim.actions;
         const expectedTotalCost = expectedProtectCost == null ? null : expectedMaterialCost + expectedProtectCost;
         return {
+            baseItemPrice: strategy.baseItemPrice,
             protectionHrid, level, unit, protectAt, autoProtect, noProtection, observedEnd, covered, complete,
             saved, triggered, savingRate, estimatedSaved, estimatedSavings,
             actualProtectCount, actualMaterialCost, actualProtectCost, actualTotalCost,
@@ -17101,7 +17198,7 @@
 
     function mooncakeLootCostSummary(cost, success, evidence) {
         const color = delta => delta > 0 ? '#ff8181' : delta < 0 ? '#89e3a7' : '#d5dbe6';
-        const compare = (label, actual, expected) => {
+        const compare = (label, actual, expected, compact = false) => {
             const goal = t.expected + ' ' + mooncakeLootAmount(expected);
             const title = label + ' · ' + goal;
             if (!Number.isFinite(actual)) return `<span title="${title}">${label} —</span>`;
@@ -17112,7 +17209,10 @@
                 text = 'x ' + multiple;
             }
             const tint = color(Number.isFinite(expected) ? actual - expected : 0);
-            return `<span title="${title}">${label} ${formatNumber(actual)}<span style="color:${tint};font-size:.92em">${isZH ? '（' + text + '）' : ' (' + text + ')'}</span></span>`;
+            const detail = compact
+                ? `<span class="mc-loot-desktop">${isZH ? '（' : ' ('}</span>${text}<span class="mc-loot-desktop">${isZH ? '）' : ')'}</span>`
+                : isZH ? '（' + text + '）' : ' (' + text + ')';
+            return `<span title="${title}">${label} ${formatNumber(actual)}<span class="mc-loot-ratio" style="color:${tint};font-size:.92em">${detail}</span></span>`;
         };
         const { actualTotalCost, expectedTotalCost } = cost;
         // Compare the two totals directly, before rounding either component.
@@ -17125,11 +17225,27 @@
             difference = `<span style="color:${color(even ? 0 : diff)}">${success ? '' : isZH ? '目前' : 'So far: '}${label}</span>`;
         }
         return `
-            ${compare(t.material, cost.actualMaterialCost, cost.expectedMaterialCost)}
-            ${cost.noProtection ? '' : compare(t.protection, cost.actualProtectCost, cost.expectedProtectCost)}
-            <span title="${evidence}" style="color:#9fdfd0">${mooncakeLootProtectionText(cost, false)}</span>
-            <span style="font-weight:600">${compare(t.total, actualTotalCost, expectedTotalCost)}</span>
-            ${difference}`;
+            <span class="mc-loot-parts">
+                ${compare(t.material, cost.actualMaterialCost, cost.expectedMaterialCost)}
+                ${cost.noProtection ? '' : compare(t.protection, cost.actualProtectCost, cost.expectedProtectCost)}
+                <span title="${evidence}" style="color:#9fdfd0">${mooncakeLootProtectionText(cost, false)}</span>
+            </span>
+            <span class="mc-loot-total" style="font-weight:600">${compare(t.total, actualTotalCost, expectedTotalCost, true)}</span>
+            ${difference ? '<span class="mc-loot-parts">' + difference + '</span>' : ''}`;
+    }
+
+    function mooncakeLootRowValuation({ itemHrid, startLevel }, { targetLevel, success }, cost, marketData, superMode) {
+        const end = cost.observedEnd ?? (success ? targetLevel : null);
+        const reached = success && end >= targetLevel;
+        if (!reached && !superMode) return { netGain: null };
+        const start = startLevel === 0 && cost.baseItemPrice > 0 ? cost.baseItemPrice
+            : getMergeEquipmentUnitCost(itemHrid, startLevel, marketData);
+        const final = end == null ? null : reached ? getMergeFinalUnitValue(itemHrid, end, true, marketData)
+            : getMergeEquipmentUnitCost(itemHrid, end, marketData);
+        const value = reached && final != null ? mooncakeGetMarketNetSaleUnitPrice(final, itemHrid) : final;
+        const gain = start != null && value != null && cost.actualTotalCost != null
+            ? value - start - cost.actualTotalCost : null;
+        return { start, final, reached, gain, netGain: reached ? gain : null };
     }
 
     function displayEnhancementInfo(lootElement, parsedData, analysisResult, marketData, customConfig = null) {
@@ -17196,7 +17312,7 @@
             }
             return;
         }
-        const { actualTotalCost, expectedTotalCost, protectAt } = cost;
+        const { expectedTotalCost, protectAt } = cost;
         const amount = mooncakeLootAmount;
         const uniqueId = `elt-${Date.now()}-${Math.random().toString(36).slice(2)}`;
         const recommended = !rawRecord && !cost.noProtection;
@@ -17218,31 +17334,27 @@
             ledger?.endLevel != null ? (isZH ? '按结束等级判断' : 'Based on the final level') :
             (isZH ? '按掉落等级推断' : 'Inferred from drops');
         const superMode = startLevel > 0 && startLevel >= getSuperEnhanceMinLevel();
+        const { start, final, reached, gain, netGain } = mooncakeLootRowValuation(parsedData, config, cost, marketData, superMode);
+        const netLabel = isZH ? '税后收益' : 'Net gain';
+        const gainColor = netGain > 0 ? '#89e3a7' : netGain < 0 ? '#ff8181' : 'inherit';
         let valuation = '';
         if (superMode) {
-            const start = getMergeEquipmentUnitCost(itemHrid, startLevel, marketData);
-            const end = cost.observedEnd ?? (success ? targetLevel : null);
-            const reached = success && end >= targetLevel;
-            const final = end == null ? null : reached ? getMergeFinalUnitValue(itemHrid, end, true, marketData)
-                : getMergeEquipmentUnitCost(itemHrid, end, marketData);
-            const value = reached && final != null ? mooncakeGetMarketNetSaleUnitPrice(final, itemHrid) : final;
-            const gain = start != null && value != null && actualTotalCost != null ? value - start - actualTotalCost : null;
-            const gainLabel = reached ? (isZH ? '税后收益' : 'Net gain') : (isZH ? '估值变化（税前）' : 'Change before tax');
+            const gainLabel = reached ? netLabel : (isZH ? '估值变化（税前）' : 'Change before tax');
             valuation = `<span>${t.originalCost} ${amount(start)}</span><span>${t.finalValue} ${amount(final)}</span>
-                <span>${gainLabel} ${amount(gain)}</span>`;
+                <span class="${reached ? 'mc-loot-desktop' : ''}">${gainLabel} ${amount(gain)}</span>`;
         }
         {
             titleSpan.parentElement.querySelector('.enhancement-title-info')?.remove();
             const titleInfo = document.createElement('span');
-            titleInfo.className = 'enhancement-title-info';
-            titleInfo.style.cssText = 'display:inline-flex;align-items:center;flex-wrap:wrap;gap:3px 9px;margin-left:8px;min-width:0;max-width:calc(100% - 8px);font-variant-numeric:tabular-nums';
+            titleInfo.className = 'enhancement-title-info mc-loot-line' + (wasOpen ? ' is-open' : '');
             titleInfo.innerHTML = `
-                <span title="${t.target} +${targetLevel} · ${statusSource}" style="color:${success ? '#89e3a7' : '#eebc82'}">[${success ? t.success : t.failure}]</span>
+                <span class="mc-loot-state" title="${t.target} +${targetLevel} · ${statusSource}" style="color:${success ? '#89e3a7' : '#eebc82'}"><span class="mc-loot-mobile">+${targetLevel} </span><span class="mc-loot-desktop">[</span>${success ? t.success : t.failure}<span class="mc-loot-desktop">]</span></span>
                 ${mooncakeLootCostSummary(cost, success, evidence)}
-                ${missingProtection ? '<span style="color:#ffd083">' + missingProtectionLabel + '</span>' : ''}
-                ${valuation}
-                <button class="enhancement-toggle-settings" style="margin-left: 8px; background: rgba(100,100,100,0.5); border: 1px solid #666; border-radius: 4px; color: #ccc; cursor: pointer; padding: 1px 6px; font-size: 12px; width: 20px; height: 20px; display: inline-flex; align-items: center; justify-content: center; vertical-align: middle;">⚙</button>
-                <button class="enhancement-add-to-merge" style="margin-left: 4px; background: rgba(100,100,100,0.5); border: 1px solid #666; border-radius: 4px; color: #ccc; cursor: pointer; padding: 1px 6px; font-size: 12px; width: 20px; height: 20px; display: inline-flex; align-items: center; justify-content: center; vertical-align: middle;">+</button>
+                <span class="mc-loot-mobile mc-loot-gain">${netLabel} <b style="color:${gainColor}">${netGain > 0 ? '+' : ''}${amount(netGain)}</b></span>
+                ${missingProtection ? '<span class="mc-loot-warning" style="color:#ffd083">' + missingProtectionLabel + '</span>' : ''}
+                ${valuation ? '<span class="mc-loot-parts">' + valuation + '</span>' : ''}
+                <button type="button" class="enhancement-toggle-settings" aria-expanded="${!!wasOpen}" aria-controls="${uniqueId}"><span class="mc-loot-desktop">⚙</span><span class="mc-loot-mobile">${isZH ? '明细' : 'Details'}</span></button>
+                <button type="button" class="enhancement-add-to-merge" title="${isZH ? '加入或取消合并' : 'Toggle merge selection'}">+</button>
             `;
 
             // 插入到标题后面
@@ -17254,7 +17366,10 @@
                 e.stopPropagation();
                 const settingsPanel = lootElement.querySelector('.enhancement-loot-tracker-info');
                 if (settingsPanel) {
-                    settingsPanel.style.display = settingsPanel.style.display === 'none' ? 'block' : 'none';
+                    const open = settingsPanel.style.display === 'none';
+                    settingsPanel.style.display = open ? 'block' : 'none';
+                    titleInfo.classList.toggle('is-open', open);
+                    toggleBtn.setAttribute('aria-expanded', String(open));
                 }
             });
 
@@ -17323,6 +17438,7 @@
         // ========== 底部配置区域（默认隐藏） ==========
         // 创建显示元素
         const infoSpan = document.createElement('div');
+        infoSpan.id = uniqueId;
         infoSpan.className = 'enhancement-loot-tracker-info';
         infoSpan.style.cssText = `
             margin-top: 8px;
@@ -33761,7 +33877,7 @@
         const targetLevel = Number(recommendation?.targetLevel);
         const protectAt = Number(recommendation?.protectAt);
         const protectionItemHrid = recommendation?.protectionItemHrid || null;
-        const expectedStartLevel = Number(recommendation?.expectedStartLevel);
+        const expectedStartLevel = Number(recommendation?.expectedStartLevel ?? recommendation?.startLevel);
         const checksStartLevel = Number.isInteger(expectedStartLevel) && expectedStartLevel >= 0 && expectedStartLevel <= 20;
         const needsProtection = !!protectionItemHrid && protectAt > 0 && protectAt < targetLevel;
         const isStillCurrent = () => token === mooncakeEnhanceQuickApplyToken &&
@@ -36996,7 +37112,11 @@
             if (mooncakeIsEnhanceCurrentActionTab(panel)) {
                 mooncakePrepareEnhanceCurrentActionLayout(panel);
             } else if (column) {
-                mooncakePrepareEnhancePlanLayout(panel, component);
+                const layout = mooncakePrepareEnhancePlanLayout(panel, component);
+                if (layout && (layout.mode === 'mobile') !== (column.dataset.renderer === 'quick')) {
+                    removeMooncakeEnhanceMarketPlanColumn();
+                    ensureMooncakeEnhanceProtectionBuyBox();
+                }
             }
         }, Math.max(0, delay));
     }
@@ -37238,14 +37358,11 @@
             [class*="SkillActionDetail_enhancingComponent"][${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="stacked"]:has(#${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID}) {
                 grid-template-columns: minmax(240px, .96fr) minmax(260px, 1.04fr) !important;
             }
-            /* Keep the game's input and information panels side by side on
-               phones. The market reference is the extra surface, so it moves
-               below them instead of turning the native two-panel form into a
-               single vertical column. */
+            /* Reserve a single full-width row above the game's two native panels. */
             [class*="SkillActionDetail_enhancingComponent"][${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"]:has(#${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID}) {
                 grid-template-columns: minmax(0, .94fr) minmax(0, 1.06fr) !important;
                 column-gap: 8px !important;
-                row-gap: 10px !important;
+                row-gap: 6px !important;
             }
             /* Keep the native two-panel enhancement form side by side on
                handsets even before the market-reference column is available. */
@@ -37365,12 +37482,11 @@
                 max-width: 720px !important;
                 justify-self: center !important;
             }
-            [class*="SkillActionDetail_enhancingComponent"][${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] > #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID} {
+            [class*="SkillActionDetail_enhancingComponent"] > #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID}[data-renderer="quick"] {
                 grid-column: 1 / -1 !important;
-                grid-row: 2 !important;
-                width: 100% !important;
-                max-width: 100% !important;
-                justify-self: stretch !important;
+                grid-row: 1 !important;
+                min-width: 0;
+                width: 100%;
             }
             [class*="SkillActionDetail_enhancingComponent"]:has(#${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID}) > [class*="SkillActionDetail_inputs"] {
                 grid-column: 1 !important;
@@ -37396,6 +37512,9 @@
             [class*="SkillActionDetail_enhancingComponent"][${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"]:has(#${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID}) > [class*="SkillActionDetail_info"] {
                 grid-column: 2 !important;
                 grid-row: 1 !important;
+            }
+            [class*="SkillActionDetail_enhancingComponent"]:has(> #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID}[data-renderer="quick"]:not([hidden])) > :is([class*="SkillActionDetail_inputs"],[class*="SkillActionDetail_info"]) {
+                grid-row: 2 !important;
             }
             #${MOONCAKE_ENH_PROTECTION_BUY_ID} {
                 min-width: 0 !important;
@@ -37481,23 +37600,8 @@
             [${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="wide"] #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID} .mooncake-enh-market-plan-subtitle {
                 min-width: 0 !important;
             }
-            [${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="stacked"] #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID} .mooncake-enh-market-plan-heading,
-            [${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID} .mooncake-enh-market-plan-heading {
+            [${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="stacked"] #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID} .mooncake-enh-market-plan-heading {
                 flex-wrap: wrap;
-            }
-            [${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID} .mooncake-enh-market-plan-title-group {
-                flex-wrap: wrap;
-            }
-            [${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID} .mooncake-enh-market-plan-target {
-                flex-basis: 100% !important;
-                text-align: left;
-            }
-            [${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID} .mooncake-enh-market-plan-desktop-hint {
-                display: none;
-            }
-            [${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID} .mooncake-enh-market-plan-mobile-hint,
-            [${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID} .mooncake-enh-market-plan-open-market {
-                display: inline-flex;
             }
             #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID} .mooncake-enh-market-plan-mobile-hint { display: none; }
             @media (pointer: coarse) {
@@ -37534,318 +37638,68 @@
             [${MOONCAKE_ENH_MARKET_PLAN_NARROW_ATTR}="1"] #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID} .mooncake-enh-market-plan-label-divider {
                 display: none !important;
             }
-            [${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID} .mooncake-enh-market-plan-heading {
-                display: grid !important;
-                grid-template-columns: minmax(0, 1fr) auto !important;
-                align-items: center !important;
-                gap: 6px;
-                padding: 7px 8px;
-            }
-            [${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID} .mooncake-enh-market-plan-title-group {
-                min-width: 0 !important;
-                flex-wrap: nowrap !important;
-                overflow: hidden;
-            }
-            [${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID} .mooncake-enh-market-plan-title {
-                font-size: 13px !important;
-            }
-            [${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID} .mooncake-enh-market-plan-mobile-hint {
-                min-width: 0;
-                overflow: hidden;
-                text-overflow: ellipsis;
-            }
-            [${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID} .mooncake-enh-market-plan-target {
-                flex-basis: auto !important;
-                min-width: 0;
-                padding: 2px 5px !important;
-            }
-            [${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID} .mooncake-enh-market-plan-subtitle,
-            [${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID} .mooncake-enh-market-plan-labels {
-                display: none !important;
-            }
-            [${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID} .mooncake-enh-market-plan-quote {
-                grid-template-columns: 18px minmax(0, 1.15fr) minmax(0, 1fr) minmax(42px, .92fr) !important;
-                min-height: 30px;
-                column-gap: 4px !important;
-                padding: 2px 0 !important;
-                border-radius: 4px;
-                background: rgba(34, 42, 62, .42);
-            }
-            [${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID} .mooncake-enh-market-plan-quote::before {
-                content: attr(data-side-label);
-                justify-self: start;
-                color: rgba(216, 228, 255, .72);
-                font-size: 10px;
-                font-weight: 800;
-                line-height: 1;
-            }
-            [${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID} .mooncake-enh-market-plan-row {
-                grid-template-columns: 48px minmax(0, 1fr) !important;
-                grid-template-rows: auto auto !important;
-                row-gap: 4px !important;
-                padding: 7px 8px !important;
-            }
-            [${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID} .mooncake-enh-market-plan-level-cell {
-                grid-column: 1 !important;
-                grid-row: 1 / 3 !important;
-                gap: 3px;
-            }
-            [${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID} .mooncake-enh-market-plan-quote-ask {
-                grid-column: 2 !important;
-                grid-row: 1 !important;
-            }
-            [${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID} .mooncake-enh-market-plan-quote-bid {
-                grid-column: 2 !important;
-                grid-row: 2 !important;
-            }
-            [${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID} .mooncake-enh-market-plan-open-market {
-                width: 38px !important;
-                height: 30px !important;
-                font-size: 11px;
-            }
-            [${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID} .mooncake-enh-market-plan-list {
-                max-height: min(30vh, 250px);
+            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID}[data-renderer="quick"] .mooncake-enh-market-plan-list {
+                display: grid;
+                grid-template-columns: repeat(auto-fit, minmax(min(83px, 100%), 1fr));
+                gap: 5px;
+                max-height: 111px;
                 scrollbar-width: thin;
             }
-            /* Phone layout: keep every quote readable as one wrap-safe summary
-               instead of squeezing the desktop price/wage/protection columns. */
-            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID} .mooncake-enh-market-plan-mobile-title,
-            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID} .mooncake-enh-market-plan-mobile-target-label,
-            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID} .mooncake-enh-market-plan-quote-mobile-summary {
-                display: none;
+            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID}[data-renderer="quick"] .mooncake-enh-market-plan-row {
+                display: contents;
             }
-            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID}[${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] .mooncake-enh-market-plan-heading {
-                display: grid !important;
-                grid-template-columns: minmax(0, 1fr) auto !important;
-                align-items: center !important;
-                gap: 6px !important;
-                padding: 7px 8px !important;
-            }
-            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID}[${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] .mooncake-enh-market-plan-title-group {
-                display: inline-flex !important;
-                align-items: center !important;
-                gap: 0 !important;
-                min-width: 0 !important;
-                overflow: visible !important;
-            }
-            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID}[${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] .mooncake-enh-market-plan-title,
-            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID}[${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] .mooncake-enh-market-plan-desktop-hint,
-            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID}[${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] .mooncake-enh-market-plan-mobile-hint,
-            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID}[${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] .mooncake-enh-market-plan-subtitle,
-            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID}[${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] .mooncake-enh-market-plan-target-label,
-            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID}[${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] .mooncake-enh-market-plan-labels {
-                display: none !important;
-            }
-            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID}[${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] .mooncake-enh-market-plan-mobile-title,
-            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID}[${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] .mooncake-enh-market-plan-mobile-target-label {
-                display: inline !important;
-            }
-            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID}[${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] .mooncake-enh-market-plan-mobile-title {
-                color: #eef4ff;
-                font-size: 13px;
-                font-weight: 800;
-                white-space: nowrap;
-            }
-            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID}[${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] .mooncake-enh-market-plan-target {
-                flex-basis: auto !important;
-                gap: 3px !important;
-                padding: 2px 5px !important;
-                border-radius: 999px !important;
-                background: rgba(18, 34, 57, .80) !important;
-                white-space: nowrap !important;
-            }
-            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID}[${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] .mooncake-enh-market-plan-target input {
-                width: 46px !important;
-                height: 21px !important;
-                font-size: 11px !important;
-                line-height: 16px !important;
-            }
-            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID}[${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] .mooncake-enh-market-plan-row {
-                grid-template-columns: 43px minmax(0, 1fr) !important;
-                grid-template-rows: auto auto !important;
-                align-items: stretch !important;
-                column-gap: 7px !important;
-                row-gap: 2px !important;
-                padding: 6px 7px !important;
-            }
-            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID}[${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] .mooncake-enh-market-plan-level-cell {
-                grid-column: 1 !important;
-                grid-row: 1 / 3 !important;
-                grid-template-rows: minmax(0, 1fr) 28px !important;
-                justify-items: center !important;
-                align-items: center !important;
-                gap: 2px !important;
-            }
-            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID}[${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] .mooncake-enh-market-plan-level {
-                font-size: 15px !important;
-                line-height: 1 !important;
-            }
-            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID}[${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] .mooncake-enh-market-plan-quote {
-                display: grid !important;
-                grid-template-columns: 17px minmax(0, 1fr) !important;
-                align-items: start !important;
-                justify-items: stretch !important;
-                min-height: 25px !important;
-                column-gap: 4px !important;
-                padding: 2px 0 !important;
-                overflow: visible !important;
-                border-radius: 0 !important;
-                background: transparent !important;
-            }
-            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID}[${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] .mooncake-enh-market-plan-quote-ask {
-                grid-column: 2 !important;
-                grid-row: 1 !important;
-            }
-            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID}[${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] .mooncake-enh-market-plan-quote-bid {
-                grid-column: 2 !important;
-                grid-row: 2 !important;
-            }
-            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID}[${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] .mooncake-enh-market-plan-quote::before {
-                grid-column: 1 !important;
-                grid-row: 1 !important;
-                align-self: baseline !important;
-                justify-self: start !important;
-                color: rgba(216, 228, 255, .72) !important;
-                font-size: 10px !important;
-                font-weight: 800 !important;
-                line-height: 1.35 !important;
-            }
-            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID}[${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] .mooncake-enh-market-plan-quote-price,
-            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID}[${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] .mooncake-enh-market-plan-quote-hourly,
-            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID}[${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] .mooncake-enh-market-plan-quote-protection {
-                display: none !important;
-            }
-            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID}[${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] .mooncake-enh-market-plan-quote-mobile-summary {
-                grid-column: 2 !important;
-                grid-row: 1 !important;
-                display: flex !important;
-                flex-wrap: wrap !important;
-                align-items: baseline !important;
-                column-gap: 3px;
-                row-gap: 0;
-                min-width: 0 !important;
-                max-width: 100% !important;
-                overflow: visible !important;
-                color: rgba(224, 234, 255, .82);
-                font-size: 11px;
-                line-height: 1.35;
-                text-align: left;
-            }
-            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID}[${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] .mooncake-enh-market-plan-quote-mobile-price,
-            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID}[${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] .mooncake-enh-market-plan-quote-mobile-hourly,
-            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID}[${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] .mooncake-enh-market-plan-quote-mobile-protection {
-                flex: 0 0 auto;
-                white-space: nowrap;
-            }
-            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID}[${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] .mooncake-enh-market-plan-quote-mobile-price {
-                font-size: 12px;
-            }
-            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID}[${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] .mooncake-enh-market-plan-quote-mobile-protection {
-                font-size: 10px;
-                font-weight: 700;
-            }
-            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID}[${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] .mooncake-enh-market-plan-quote-mobile-separator {
-                flex: 0 0 auto;
-                color: rgba(184, 201, 240, .48);
-            }
-            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID}[${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] .mooncake-enh-market-plan-open-market {
-                display: inline-flex !important;
-                width: 32px !important;
-                height: 28px !important;
-                font-size: 11px !important;
-                line-height: 1 !important;
-            }
-            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID}[${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] .mooncake-enh-market-plan-list {
-                max-height: min(34vh, 280px) !important;
-                scrollbar-width: thin;
-            }
-            /* Visual hierarchy for the compact phone quote cards. */
-            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID}[${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] .mooncake-enh-market-plan-mobile-title::before {
-                content: "◆";
-                margin-right: 5px;
-                color: #65d9e8;
-                font-size: 8px;
-                vertical-align: 1px;
-            }
-            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID}[${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] .mooncake-enh-market-plan-row {
-                padding: 7px !important;
-                row-gap: 4px !important;
-                background: linear-gradient(90deg, rgba(20, 24, 37, .88), rgba(25, 30, 47, .70)) !important;
-            }
-            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID}[${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] .mooncake-enh-market-plan-row.is-current {
-                background: linear-gradient(90deg, rgba(33, 82, 102, .74), rgba(29, 53, 77, .76)) !important;
-                box-shadow: inset 3px 0 0 #65d9e8;
-            }
-            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID}[${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] .mooncake-enh-market-plan-level-cell {
-                align-self: stretch;
-                padding: 3px 0;
-                border: 1px solid rgba(128, 153, 219, .30);
-                border-radius: 6px;
-                background: rgba(34, 42, 66, .68);
-            }
-            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID}[${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] .mooncake-enh-market-plan-quote {
+            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID} .mooncake-enh-quick-fill {
+                display: flex;
+                flex-direction: column;
+                align-items: center;
+                justify-content: flex-start;
+                gap: 0;
                 box-sizing: border-box;
-                min-height: 30px !important;
-                padding: 4px 5px !important;
-                border: 1px solid rgba(137, 157, 218, .14) !important;
-                border-left-width: 2px !important;
-                border-radius: 5px !important;
-                text-align: left !important;
+                min-height: 38px;
+                padding: 3px 1px;
+                border: 1px solid #485576;
+                border-radius: 6px;
+                background: #2b334e;
+                color: #dbe6ff;
+                font: 600 12px/16px system-ui, sans-serif;
+                font-variant-numeric: tabular-nums;
+                white-space: nowrap;
+                cursor: pointer;
+                touch-action: manipulation;
             }
-            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID}[${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] .mooncake-enh-market-plan-quote-ask {
-                border-left-color: rgba(246, 206, 100, .82) !important;
-                background: linear-gradient(90deg, rgba(105, 78, 26, .26), rgba(36, 37, 49, .28)) !important;
+            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID} .mooncake-enh-quick-fill strong {
+                color: #ffe09a;
+                font-size: 14px;
+                margin-right: 5px;
             }
-            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID}[${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] .mooncake-enh-market-plan-quote-bid {
-                border-left-color: rgba(116, 220, 239, .82) !important;
-                background: linear-gradient(90deg, rgba(29, 86, 101, .27), rgba(36, 37, 49, .28)) !important;
+            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID} .mooncake-enh-quick-wage {
+                max-width: 100%;
+                margin-block: auto;
+                font: 600 11px/14px Arial, sans-serif;
+                font-variant-numeric: tabular-nums;
+                white-space: normal;
+                overflow-wrap: anywhere;
             }
-            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID}[${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] .mooncake-enh-market-plan-quote-ask::before,
-            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID}[${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] .mooncake-enh-market-plan-quote-bid::before {
-                content: attr(data-side-label) !important;
-                display: grid !important;
-                width: 16px;
-                height: 16px;
-                place-items: center;
-                border: 1px solid currentColor;
-                border-radius: 3px;
-                font-size: 9px !important;
-                font-weight: 800;
-                line-height: 1 !important;
+            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID} .mooncake-enh-quick-wage[data-tone="profit"] {
+                color: #91ebcc;
             }
-            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID}[${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] .mooncake-enh-market-plan-quote-ask::before {
-                color: #f6ce64 !important;
-                background: rgba(110, 82, 28, .40);
+            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID} .mooncake-enh-quick-wage[data-tone="loss"] {
+                color: #ffa29e;
             }
-            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID}[${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] .mooncake-enh-market-plan-quote-bid::before {
-                color: #9fdcf0 !important;
-                background: rgba(28, 81, 97, .42);
+            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID} .mooncake-enh-quick-fill[aria-pressed="true"] {
+                border-color: #62d9ca;
+                background: #1b464e;
+                box-shadow: inset 0 -2px #62d9ca;
             }
-            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID}[${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] .mooncake-enh-market-plan-quote-mobile-summary {
-                padding-top: 1px;
-                column-gap: 4px;
+            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID} .mooncake-enh-quick-fill:active {
+                background: #345676;
             }
-            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID}[${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] .mooncake-enh-market-plan-quote-mobile-price {
-                min-width: 48px;
-                font-size: 13px;
-                letter-spacing: 0;
-                text-shadow: 0 0 8px rgba(239, 223, 151, .16);
+            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID} .mooncake-enh-quick-fill:disabled {
+                opacity: .65;
             }
-            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID}[${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] .mooncake-enh-market-plan-quote-mobile-hourly,
-            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID}[${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] .mooncake-enh-market-plan-quote-mobile-protection {
-                padding: 1px 4px;
-                border: 1px solid rgba(148, 172, 229, .22);
-                border-radius: 3px;
-                background: rgba(12, 18, 31, .32);
-                line-height: 1.2;
-            }
-            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID}[${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] .mooncake-enh-market-plan-quote-mobile-protection {
-                border-color: rgba(102, 220, 160, .26);
-                background: rgba(35, 92, 65, .18);
-            }
-            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID}[${MOONCAKE_ENH_MARKET_PLAN_LAYOUT_ATTR}="mobile"] .mooncake-enh-market-plan-quote-under-target {
-                border-left-color: rgba(150, 158, 177, .62) !important;
-                background: rgba(42, 45, 55, .34) !important;
+            #${MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID}[data-renderer="quick"] [data-role="status"] {
+                font-size: 12px;
+                overflow-wrap: anywhere;
             }
         `;
         document.head?.appendChild(style);
@@ -37940,8 +37794,15 @@
         sellRecommendation,
         buyRecommendation,
         sellMarketRoute = null,
-        buyMarketRoute = null
+        buyMarketRoute = null,
+        quick = false
     ) {
+        // A price-only tick must not replace a phone button under the user's finger.
+        if (quick) {
+            return [quote.level, ...[sellRecommendation, buyRecommendation].map(plan =>
+                plan ? plan.protectAt + ':' + (plan.protectionItemHrid || '') : '-'
+            )].join('|');
+        }
         const recommendationSignature = recommendation => recommendation
             ? [
                 recommendation.protectAt,
@@ -38017,19 +37878,18 @@
         const target = Number(column.dataset.selectionTarget) || 0;
         const protectionHrid = column.dataset.selectionProtectionHrid || '';
         const protectionLevel = Number(column.dataset.selectionProtection) || 0;
-        const selected = mooncakeRowMatchesEnhanceMarketPlanSelection(
-            row,
-            'ask',
-            target,
-            protectionHrid,
-            protectionLevel
-        ) || mooncakeRowMatchesEnhanceMarketPlanSelection(
-            row,
-            'bid',
-            target,
-            protectionHrid,
-            protectionLevel
-        );
+        const matches = side => mooncakeRowMatchesEnhanceMarketPlanSelection(row, side, target, protectionHrid, protectionLevel);
+        if (column.dataset.renderer === 'quick') {
+            let changed = false;
+            for (const button of row.children) {
+                const pressed = String(matches(button.dataset.side));
+                if (button.getAttribute('aria-pressed') === pressed) continue;
+                button.setAttribute('aria-pressed', pressed);
+                changed = true;
+            }
+            return changed;
+        }
+        const selected = matches('ask') || matches('bid');
         if (row.classList.contains('is-current') === selected) return false;
         row.classList.toggle('is-current', selected);
         return true;
@@ -38077,9 +37937,86 @@
 
     function mooncakeUpdateEnhanceMarketPlanHourlyTones(column) {
         const targetHourlyWage = mooncakeGetEnhanceMarketPlanTargetHourlyWage();
-        column?.querySelectorAll('.mooncake-enh-market-plan-quote-hourly, .mooncake-enh-market-plan-quote-mobile-hourly').forEach(hourly => {
+        column?.querySelectorAll('.mooncake-enh-market-plan-quote-hourly').forEach(hourly => {
             mooncakeApplyEnhanceMarketPlanHourlyTone(hourly, targetHourlyWage);
         });
+    }
+
+    function mooncakeBindEnhancePlanFill(button, row, panel, recommendation) {
+        button.addEventListener('click', async event => {
+            event.preventDefault();
+            event.stopPropagation();
+            hideTooltip();
+            if (!row.isConnected || button.disabled || mooncakeEnhanceQuickApplyDepth > 0 || row.dataset.pending === '1') return;
+            if (mooncakeGetEnhanceBaseItemHrid(panel) !== recommendation.itemHrid ||
+                mooncakeGetEnhanceBaseItemLevel(panel, false) !== recommendation.startLevel ||
+                mooncakeIsEnhanceCurrentActionTab(panel)) {
+                scheduleMooncakeEnhanceProtectionBuyBox(0);
+                return;
+            }
+            mooncakeMarkLazyEnhancementManualOverride(panel);
+            await mooncakeApplyEnhanceQuickRecommendation(panel, recommendation);
+        });
+    }
+
+    // Keep the tap target stable on price ticks. These wages belong to the
+    // fillable plan from the selected level, including its actual protection.
+    function mooncakeUpdateEnhanceQuickWages(row, quote, sell, buy) {
+        for (const button of row.children) {
+            const ask = button.dataset.side === 'ask' ? sell : null;
+            const bid = !ask || row.children.length === 1 ? buy : null;
+            let label = button.title;
+            let index = 1;
+            const add = (source, plan) => {
+                const wage = plan.hourlyWage;
+                const known = Number.isFinite(wage);
+                const text = source + ' ' + (known ? mooncakeFormatHourlyWage(wage) + '/h' : '—');
+                let line = button.children[index++];
+                if (!line) {
+                    line = document.createElement('span');
+                    line.className = 'mooncake-enh-quick-wage';
+                    button.appendChild(line);
+                }
+                if (line.textContent !== text) {
+                    line.textContent = text;
+                    line.style.fontSize = text.length > 12 ? '10px' : '';
+                    line.dataset.tone = !known || wage === 0 ? '' : wage > 0 ? 'profit' : 'loss';
+                }
+                label += ' · ' + text;
+            };
+            if (ask && !quote.askIsHistorical) add(isZH ? '卖' : 'Ask', ask);
+            if (bid && !quote.bidIsHistorical) add(isZH ? '买' : 'Bid', bid);
+            const historical = (quote.askIsHistorical && ask) || (quote.bidIsHistorical && bid);
+            if (historical) add(isZH ? '7日均' : '7d avg', historical);
+            if (button.children[index]) button.children[index].remove();
+            if (button.getAttribute('aria-label') !== label) button.setAttribute('aria-label', label);
+        }
+    }
+
+    function mooncakeAppendEnhanceQuickButtons(row, panel, sell, buy) {
+        // Two quotes can fill exactly the same native fields. Keep only distinct plans.
+        const samePlan = sell && buy && sell.protectAt === buy.protectAt &&
+            sell.protectionItemHrid === buy.protectionItemHrid;
+        for (const [side, plan] of [['ask', sell], ['bid', buy]]) {
+            if (!plan || (side === 'bid' && samePlan)) continue;
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'mooncake-enh-market-plan-quote mooncake-enh-quick-fill';
+            button.dataset.side = side;
+            button.dataset.routeReady = '1';
+            const target = document.createElement('strong');
+            target.textContent = '+' + plan.targetLevel;
+            const protection = plan.protectionItemHrid
+                ? (isZH ? plan.protectAt + '保' : 'P+' + plan.protectAt)
+                : (isZH ? '不保' : 'No P');
+            const heading = document.createElement('span');
+            heading.append(target, protection);
+            button.appendChild(heading);
+            const material = plan.protectionItemHrid ? getItemName(plan.protectionItemHrid) || plan.protectionItemHrid : '';
+            button.title = [isZH ? '填入' : 'Apply', target.textContent, protection, material].join(' ').trim();
+            mooncakeBindEnhancePlanFill(button, row, panel, plan);
+            row.appendChild(button);
+        }
     }
 
     function mooncakeCreateEnhanceMarketPlanSideRow(
@@ -38091,7 +38028,8 @@
         buyRecommendation,
         sellMarketRoute = null,
         buyMarketRoute = null,
-        rowSignature = ''
+        rowSignature = '',
+        quick = false
     ) {
         const row = document.createElement('div');
         row.className = 'mooncake-enh-market-plan-row';
@@ -38103,10 +38041,16 @@
             sellRecommendation,
             buyRecommendation,
             sellMarketRoute,
-            buyMarketRoute
+            buyMarketRoute,
+            quick
         );
         mooncakeSetEnhanceMarketPlanRowRouteData(row, 'ask', sellRecommendation);
         mooncakeSetEnhanceMarketPlanRowRouteData(row, 'bid', buyRecommendation);
+        if (quick) {
+            mooncakeAppendEnhanceQuickButtons(row, panel, sellRecommendation, buyRecommendation);
+            mooncakeUpdateEnhanceQuickWages(row, quote, sellRecommendation, buyRecommendation);
+            return row;
+        }
         Object.assign(row.style, {
             display: 'grid',
             gridTemplateColumns: '38px minmax(0, 1fr) 1px minmax(0, 1fr)',
@@ -38217,40 +38161,8 @@
                 justifySelf: 'end',
                 textAlign: 'right'
             });
-            // A phone row has room for one semantic summary, not the desktop
-            // price/hourly/protection grid. Keep the original cells for wide
-            // layouts and give the mobile stylesheet a complete wrap-safe view.
-            const mobileSummary = document.createElement('span');
-            mobileSummary.className = 'mooncake-enh-market-plan-quote-mobile-summary';
-            mobileSummary.setAttribute('aria-hidden', 'true');
-            const mobilePrice = document.createElement('strong');
-            mobilePrice.className = 'mooncake-enh-market-plan-quote-mobile-price';
-            mobilePrice.textContent = price > 0 ? formatMoney(price) : '-';
-            mobilePrice.style.color = priceColor;
-            mobilePrice.style.opacity = isHistorical ? '.62' : '1';
-            const mobileHourly = document.createElement('span');
-            mobileHourly.className = 'mooncake-enh-market-plan-quote-mobile-hourly';
-            mobileHourly.textContent = hasMarketRoute
-                ? mooncakeFormatHourlyWage(marketHourlyWage)
-                : '-';
-            mobileHourly.dataset.hourlyWage = hasMarketRoute ? String(marketHourlyWage) : 'NaN';
-            mobileHourly.dataset.historical = isHistorical ? '1' : '0';
-            const mobileProtect = document.createElement('span');
-            mobileProtect.className = 'mooncake-enh-market-plan-quote-mobile-protection';
-            mobileProtect.textContent = canApplyRecommendation ? protectionText : '-';
-            mobileProtect.style.color = protects > 1e-9 ? '#85e9aa' : 'rgba(215, 224, 247, .60)';
-            mobileProtect.style.opacity = isHistorical ? '.68' : '1';
-            const createSeparator = () => {
-                const separator = document.createElement('span');
-                separator.className = 'mooncake-enh-market-plan-quote-mobile-separator';
-                separator.textContent = '·';
-                separator.setAttribute('aria-hidden', 'true');
-                return separator;
-            };
-            mobileSummary.append(mobilePrice, createSeparator(), mobileHourly, createSeparator(), mobileProtect);
-            button.append(priceLine, hourly, protect, mobileSummary);
+            button.append(priceLine, hourly, protect);
             mooncakeApplyEnhanceMarketPlanHourlyTone(hourly, targetHourlyWage);
-            mooncakeApplyEnhanceMarketPlanHourlyTone(mobileHourly, targetHourlyWage);
 
             if (canApplyRecommendation || hasMarketRoute) {
                 const sideLabel = side === 'ask' ? (isZH ? '卖一' : 'Ask') : (isZH ? '买一' : 'Bid');
@@ -38281,15 +38193,7 @@
                         + `<span class="tt-label">${isZH ? '当前方案:' : 'Current plan:'}</span> <span class="tt-value">${currentPlanText}</span>`;
                 });
             }
-            if (canApplyRecommendation) {
-                button.addEventListener('click', async event => {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    hideTooltip();
-                    if (mooncakeEnhanceQuickApplyDepth > 0 || row.dataset.pending === '1') return;
-                    await mooncakeApplyEnhanceQuickRecommendation(panel, recommendation);
-                });
-            }
+            if (canApplyRecommendation) mooncakeBindEnhancePlanFill(button, row, panel, recommendation);
             return button;
         };
 
@@ -38329,9 +38233,23 @@
         return row;
     }
 
-    function mooncakeCreateEnhanceMarketPlanColumnShell(itemHrid, startLevel) {
+    function mooncakeCreateEnhanceMarketPlanColumnShell(itemHrid, startLevel, quick) {
         const column = document.createElement('section');
         column.id = MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID;
+        const list = document.createElement('div');
+        list.className = 'mooncake-enh-market-plan-list';
+        list.dataset.role = 'list';
+        const status = document.createElement('div');
+        status.dataset.role = 'status';
+        status.hidden = true;
+        if (quick) {
+            column.dataset.renderer = 'quick';
+            column.setAttribute('aria-label', isZH ? '快捷填入强化方案' : 'Quick enhancement plans');
+            column.hidden = true;
+            status.setAttribute('role', 'status');
+            column.append(list, status);
+            return column;
+        }
         column.dataset.renderer = 'stable-rows';
         Object.assign(column.style, {
             width: '100%',
@@ -38375,9 +38293,6 @@
             color: '#eef4ff',
             whiteSpace: 'nowrap'
         });
-        const mobileTitle = document.createElement('strong');
-        mobileTitle.className = 'mooncake-enh-market-plan-mobile-title';
-        mobileTitle.textContent = isZH ? '强化行情' : 'Market';
         const hint = document.createElement('span');
         hint.className = 'mooncake-enh-market-plan-desktop-hint';
         hint.textContent = isZH ? '左键套用 · 右键看市场' : 'Left: apply · Right: market';
@@ -38396,7 +38311,7 @@
             fontWeight: '600',
             whiteSpace: 'nowrap'
         });
-        titleGroup.append(title, mobileTitle, hint, mobileHint);
+        titleGroup.append(title, hint, mobileHint);
         const target = document.createElement('label');
         target.className = 'mooncake-enh-market-plan-target';
         target.setAttribute('aria-label', isZH ? '挂单目标工时费' : 'Listing target hourly wage');
@@ -38419,9 +38334,6 @@
         const targetLabel = document.createElement('span');
         targetLabel.className = 'mooncake-enh-market-plan-target-label';
         targetLabel.textContent = isZH ? '挂单目标' : 'Target';
-        const mobileTargetLabel = document.createElement('span');
-        mobileTargetLabel.className = 'mooncake-enh-market-plan-mobile-target-label';
-        mobileTargetLabel.textContent = isZH ? '目标' : 'Target';
         const targetInput = document.createElement('input');
         targetInput.type = 'number';
         targetInput.min = String(MOONCAKE_ORDER_TARGET_HOURLY_MIN_M);
@@ -38479,7 +38391,7 @@
                 targetInput.blur();
             }
         });
-        target.append(targetLabel, mobileTargetLabel, targetInput, targetUnit);
+        target.append(targetLabel, targetInput, targetUnit);
         const subtitle = document.createElement('span');
         subtitle.className = 'mooncake-enh-market-plan-subtitle';
         Object.assign(subtitle.style, {
@@ -38531,12 +38443,6 @@
             labels.appendChild(label);
         });
 
-        const list = document.createElement('div');
-        list.className = 'mooncake-enh-market-plan-list';
-        list.dataset.role = 'list';
-        const status = document.createElement('div');
-        status.dataset.role = 'status';
-        status.hidden = true;
         Object.assign(status.style, {
             padding: '7px 10px',
             borderTop: '1px solid rgba(137, 157, 218, .18)',
@@ -38548,7 +38454,7 @@
     }
 
     function mooncakeUpdateEnhanceMarketPlanColumnSubtitle(column, itemHrid, startLevel) {
-        if (!column) return;
+        if (!column || column.dataset.renderer === 'quick') return;
         const subtitle = column?.querySelector('.mooncake-enh-market-plan-subtitle');
         if (subtitle) {
             subtitle.textContent = isZH
@@ -38574,7 +38480,7 @@
         if (!status) return;
         const isFresh = mooncakeEnhanceQuickStatus?.itemHrid === itemHrid
             && Date.now() - mooncakeEnhanceQuickStatus.ts < 4500;
-        if (isFresh) {
+        if (isFresh && !(column.dataset.renderer === 'quick' && mooncakeEnhanceQuickStatus.tone === 'success')) {
             status.hidden = false;
             status.textContent = mooncakeEnhanceQuickStatus.message;
             status.style.color = mooncakeEnhanceQuickStatus.tone === 'success' ? '#75efa0' : '#ff9b9b';
@@ -38652,6 +38558,7 @@
             pricingContext,
             rowsByLevel
         } = options;
+        const quick = column.dataset.renderer === 'quick';
         let failed = false;
         try {
             await mooncakeNextEnhanceMarketPlanFrame();
@@ -38681,12 +38588,14 @@
                         buyRecommendation = quote.bid > 0
                             ? mooncakeGetEnhancePanelTraditionalRecommendation(itemHrid, startLevel, quote.level, marketData, quote.bid, pricingContext)
                             : null;
-                        sellMarketRoute = quote.ask > 0
-                            ? mooncakeGetEnhanceMarketPlanMarketRoute(itemHrid, quote.level, marketData, quote.ask)
-                            : null;
-                        buyMarketRoute = quote.bid > 0
-                            ? mooncakeGetEnhanceMarketPlanMarketRoute(itemHrid, quote.level, marketData, quote.bid)
-                            : null;
+                        if (!quick) {
+                            sellMarketRoute = quote.ask > 0
+                                ? mooncakeGetEnhanceMarketPlanMarketRoute(itemHrid, quote.level, marketData, quote.ask)
+                                : null;
+                            buyMarketRoute = quote.bid > 0
+                                ? mooncakeGetEnhanceMarketPlanMarketRoute(itemHrid, quote.level, marketData, quote.bid)
+                                : null;
+                        }
                     } catch (error) {
                         console.warn(`[MoonCake] +${quote.level} 强化行情计算失败:`, error);
                     }
@@ -38696,7 +38605,8 @@
                         sellRecommendation,
                         buyRecommendation,
                         sellMarketRoute,
-                        buyMarketRoute
+                        buyMarketRoute,
+                        quick
                     )}`;
                     const existingRow = rowsByLevel.get(quote.level) || null;
                     let row = existingRow;
@@ -38710,14 +38620,18 @@
                             buyRecommendation,
                             sellMarketRoute,
                             buyMarketRoute,
-                            rowSignature
+                            rowSignature,
+                            quick
                         );
                         if (existingRow) existingRow.replaceWith(row);
                         else list.insertBefore(row, list.children[index] || null);
                         rowsByLevel.set(quote.level, row);
+                    } else if (quick) {
+                        mooncakeUpdateEnhanceQuickWages(row, quote, sellRecommendation, buyRecommendation);
                     }
                     mooncakeUpdateEnhanceMarketPlanRowSelection(row, column);
                     mooncakeSetEnhanceMarketPlanRowPending(row, false);
+                    if (quick && column.hidden && row.childElementCount) column.hidden = false;
                     index += 1;
                     processed += 1;
                 }
@@ -38745,6 +38659,7 @@
                     if (shouldRetry) scheduleMooncakeEnhanceProtectionBuyBox(80);
                 } else {
                     delete column.dataset.renderRetrySignature;
+                    if (quick) column.hidden = !list.querySelector('button');
                 }
                 mooncakeSetEnhanceMarketPlanApplying(mooncakeEnhanceQuickApplyDepth > 0);
             }
@@ -38794,7 +38709,8 @@
 
         let layout = null;
         let column = document.getElementById(MOONCAKE_ENH_MARKET_PLAN_COLUMN_ID);
-        const hasReusableColumn = column?.parentElement === layoutRoot && column.dataset.renderer === 'stable-rows';
+        const hasReusableColumn = column?.parentElement === layoutRoot &&
+            (column.dataset.renderer === 'stable-rows' || column.dataset.renderer === 'quick');
         if (hasReusableColumn) {
             const selectionChanged = mooncakeSetEnhanceMarketPlanSelectionState(
                 column,
@@ -38820,7 +38736,7 @@
             if (!layout) return;
             mooncakeSetEnhanceCurrentDataPanelVisibility(enhancingComponent, true);
             ensureMooncakeEnhanceMarketPlanStyle();
-            column = mooncakeCreateEnhanceMarketPlanColumnShell(itemHrid, startLevel);
+            column = mooncakeCreateEnhanceMarketPlanColumnShell(itemHrid, startLevel, layout.mode === 'mobile');
             layoutRoot.appendChild(column);
             mooncakeApplyEnhanceMarketPlanColumnLayout(column, layout);
         } else {
@@ -38835,6 +38751,7 @@
         mooncakeUpdateEnhanceMarketPlanColumnSubtitle(column, itemHrid, startLevel);
         mooncakeUpdateEnhanceMarketPlanStatus(column, itemHrid);
 
+        const quick = column.dataset.renderer === 'quick';
         const list = column.querySelector('[data-role="list"]');
         const generation = ++mooncakeEnhanceMarketPlanRenderGeneration;
         column.dataset.sig = dataSignature;
@@ -38845,6 +38762,11 @@
 
         if (!levels.length) {
             delete column.dataset.rendering;
+            if (quick) {
+                list.replaceChildren();
+                column.hidden = true;
+                return;
+            }
             if (list.dataset.empty !== '1') {
                 const empty = document.createElement('div');
                 empty.textContent = isZH
@@ -38876,7 +38798,8 @@
                         null,
                         null,
                         null,
-                        `${itemHrid}|${startLevel}|pending|${quote.level}:${quote.ask}/${quote.bid}`
+                        `${itemHrid}|${startLevel}|pending|${quote.level}:${quote.ask}/${quote.bid}`,
+                        quick
                     );
                 mooncakeSetEnhanceMarketPlanRowPending(row, true);
                 return row;

@@ -27,9 +27,10 @@ const c = vm.createContext({
 vm.runInContext(source.slice(source.indexOf('const i18n ='),source.indexOf('const CONFIG_KEY =')),c);
 vm.runInContext(source.slice(source.indexOf('const MOONCAKE_MARKET_BIN_GAP_UNIT_TIERS ='),source.indexOf('function mooncakeSnapMarketPrice(')),c);
 for (const name of ['mooncakeGetMarketSellTaxRate','mooncakeGetMarketNetSaleUnitPrice',
-    'formatNumber','mooncakeLootAmount','mooncakeLootCostSummary',
+    'formatNumber','mooncakeLootAmount','mooncakeLootCostSummary','mooncakeLootRowValuation',
     'mooncakeProtectionConsumption','getExpectedTotalCostToLevel','mooncakeResolveEnhancementStartItemPrice',
     'getMergeEquipmentUnitCost','getMergeFinalUnitValue','getActualProtectionInference',
+    'analyzeEnhancementResult','applyPreferredTarget','mooncakeMergedLootDefaults','calculateMergedEnhancements',
     'mooncakeLootEconomics','mooncakeLootProtectionText','mooncakeLootConfirmedProtectionText','mooncakeLootBatchPlan','calculateMergeEconomics']) {
     assert(functions.has(name), name);
     vm.runInContext(functions.get(name), c);
@@ -40,6 +41,67 @@ const row = (startLevel,drops,targetLevel,success,protectAt,hrid=metal) => ({
     config:{targetLevel,success,protectAt}
 });
 const calc = r => c.mooncakeLootEconomics(r.parsedData,r.config,market);
+// Exercise the popup entry point. The last segment alone looks like a +10
+// completion, but the same item already visited +11 four times before that.
+{
+    const first = row(0, {0:2565,1:1445,2:741,3:408,4:195,5:162,6:107,7:57,8:39,9:22,10:11,11:4},12,false,7);
+    const last = row(5, {0:842,1:475,2:248,3:118,4:63,5:49,6:38,7:26,8:16,9:8,10:1},10,true,7);
+    first.parsedData.rawRecord.startTime = '2027-01-01T00:00:00Z';
+    last.parsedData.rawRecord.startTime = '2027-01-01T07:00:00Z';
+    first.parsedData.duration = 24282;
+    last.parsedData.duration = 7880;
+    const snapshot = structuredClone([first,last]);
+    let entries, popup, preferences = [];
+    Object.assign(c, {
+        mooncakeMergedCalculationGeneration: 0, getMarketData: () => market,
+        getGlobalPreferenceLevels: () => preferences, getSelectedEntries: () => entries.slice(),
+        mooncakeWaitForEnhancementRoutePrewarm: async (_,level,options) => level >= 12 && options.isCurrent(),
+        showMergeResultPopup: data => { popup = data; }
+    });
+    for (const order of [[last,first],[first,last]]) {
+        entries = order.map(data => ({data}));
+        popup = null;
+        await c.calculateMergedEnhancements();
+        assert.equal(popup.targetLevel,12);
+        assert.equal(popup.success,false);
+        assert.equal(popup.mergedDrops[11],4);
+        assert.equal(popup.totalEnhanceCount,7640);
+        const recorded = c.calculateMergeEconomics(popup,popup.targetLevel,popup.success,null,market);
+        assert.equal(recorded.actualProtectCount,115);
+        assert.equal(recorded.actualMaterialCost,7640);
+        assert.equal(recorded.duration,32162);
+        assert.equal(recorded.actualHourlyWage,null);
+        const simulated = c.calculateMergeEconomics(popup,12,true,null,market,{simulateSuccess:true});
+        assert.equal(simulated.finalValue,500);
+        assert.equal(simulated.actualTotalCost,recorded.actualTotalCost);
+        assert.equal(simulated.actualHourlyWage,(480-recorded.actualTotalCost)*3600/32162);
+    }
+    preferences = [10,13];
+    await c.calculateMergedEnhancements();
+    assert.equal(popup.targetLevel,13);
+    assert.deepEqual([first,last],snapshot);
+
+    const defaults = (rows,drops) => ({...c.mooncakeMergedLootDefaults(rows,drops,[])});
+    const once = row(9,{9:2,11:1},11,true,7);
+    const earlier = row(0,{9:2},10,false,7);
+    assert.deepEqual(defaults([earlier,once],{9:4,11:1}),{targetLevel:11,success:true});
+    assert.deepEqual(defaults([once,once],{9:4,11:2}),{targetLevel:12,success:false});
+    assert.deepEqual(defaults([once,last],{...last.parsedData.drops,11:1}),{targetLevel:12,success:false});
+    const downgrade = row(11,{10:1},12,false,7);
+    assert.deepEqual(defaults([once,downgrade],{9:2,10:1,11:1}),{targetLevel:12,success:false});
+    const cap = row(19,{20:1},20,true,7);
+    assert.deepEqual(defaults([once,cap],{9:2,11:1,20:1}),{targetLevel:20,success:true});
+    const manual = structuredClone(last);
+    manual.config.hasCustomTarget = true;
+    assert.deepEqual(defaults([first,manual],popup.mergedDrops),{targetLevel:10,success:true});
+    const tracked = structuredClone(last);
+    tracked.parsedData.rawRecord.fixture = {targetLevel:10,endLevel:10};
+    assert.deepEqual(defaults([first,tracked],popup.mergedDrops),{targetLevel:12,success:false});
+    const jump = row(9,{11:1},10,true,7);
+    jump.parsedData.rawRecord.fixture = {targetLevel:10,endLevel:11};
+    assert.deepEqual(defaults([earlier,jump],{9:2,11:1}),{targetLevel:10,success:true});
+}
+console.log('PASS chronological merge defaults, repeated peaks, preferences, explicit targets and unchanged spend');
 const merge = (rows,options={}) => c.calculateMergeEconomics({
     rows,itemHrid:item, totalEnhanceCount:rows.reduce((n,r)=>n+r.parsedData.enhanceCount,0)
 },rows.at(-1).config.targetLevel,rows.at(-1).config.success,null,market,options);
@@ -70,6 +132,32 @@ const three = row(9,{8:1,9:1,10:1},10,true,8);
 assert.equal(calc(three).triggered,1);
 assert.equal(merge([three]).actualProtectCost,7);
 assert.equal(calc(three).expectedProtectCost,63);
+{
+    const value = (r, prices=market, cost=c.mooncakeLootEconomics(r.parsedData,r.config,prices)) =>
+        c.mooncakeLootRowValuation(r.parsedData,r.config,cost,prices,r.parsedData.startLevel>=5);
+    const normal = row(0,{10:1},10,true,6,null);
+    assert.equal(value(normal).netGain,187);
+    assert.equal(value(normal,market,{...calc(normal),baseItemPrice:120}).netGain,167);
+    assert.equal(value(one).netGain,97);
+    assert.equal(value(jump).netGain,193,'use the actual blessed end level');
+    const saved = structuredClone(three);
+    saved.parsedData.rawRecord.fixture = {complete:true,covered:3,triggered:1,saved:1,endLevel:10};
+    assert.equal(value(three).netGain,88);
+    assert.equal(value(saved).netGain,95,'deduct the confirmed saving exactly once');
+    for (const r of [normal,row(3,{10:1},10,true,6),one,jump,three,saved]) {
+        assert.equal(value(r).netGain,merge([r]).profit,'single record and merge must agree');
+    }
+    const quote = q => ({marketData:{...market.marketData,[item]:{...market.marketData[item],10:q}}});
+    assert.equal(value(one,quote({a:199})).netGain,0,'break-even after rounding down tax');
+    assert.equal(value(one,quote({b:150})).netGain,-47);
+    assert.equal(value(one,quote({})).netGain,null,'missing sale quote');
+    assert.equal(value(three,{marketData:{[item]:market.marketData[item]}}).netGain,null,'missing protection price');
+    assert.equal(value(row(0,{9:1},10,false,6)).netGain,null);
+    const failed = value(row(9,{8:1},10,true,6));
+    assert.equal(failed.netGain,null,'an observed loss cannot be priced as a successful sale');
+    assert.equal(failed.gain,-18,'super enhancement keeps the before-tax change in details');
+}
+console.log('PASS mobile net gain, ordinary and super enhancement, known saves, losses and missing prices');
 const noTime = row(9,{10:1},10,true,6);
 noTime.parsedData.duration=0;
 const incomplete = merge([three,noTime],{separate:true});
