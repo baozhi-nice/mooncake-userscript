@@ -55,7 +55,7 @@ const context = vm.createContext({
     Option: class { constructor(textContent, value) { Object.assign(this, { textContent, value }); } },
     getInitClientData: () => gameData,
     mooncakeGearDefinitions: null, itemDetailMap: {},
-    ITEM_ENHANCE_LEVEL_TO_BUFF_BONUS_MAP: {0: 0, 13: 44},
+    ITEM_ENHANCE_LEVEL_TO_BUFF_BONUS_MAP: {0: 0, 12: 38.4, 13: 44},
     MOONCAKE_ENHANCING_ACTION_TYPE_HRID: '/action_types/enhancing',
     markSelectedVirtualProfileAsModified() {}, clearTimeout, setTimeout,
     mooncakeGuildShrineMaxLevel: null,
@@ -88,7 +88,9 @@ context.mooncakeRefreshVirtualGearControls(document);
 assert.equal(editor.hidden, true);
 assert.equal(stones[0].fields[0].options.length, 0, 'no belt should not render hundreds of modifier choices');
 assert.equal(ids.guild_shrine_speed_level, 'better-loot-tracker-guild-shrine-speed-level');
-assert(presets.every(preset => preset.values.guild_shrine_speed_level === 'system'));
+assert.deepEqual([...context.mooncakeGetVirtualProfileChoiceValues()], ['built-in:bbc', 'built-in:rank_1_purpenflurb']);
+config.virtualRivals = ['built-in:rank_3_dohnuts', 'built-in:bbc'];
+assert.deepEqual([...context.mooncakeGetVirtualRivalProfileValues()], ['built-in:bbc']);
 context.mooncakeRefreshGuildShrineControl();
 assert.equal(select.value, '5');
 assert.equal(select.options[0].textContent, '跟随游戏 · 5级（+2.5%）');
@@ -121,6 +123,29 @@ for (const invalid of [null, undefined, false, '', '3.14', -1, 11, [], {}]) {
 }
 
 console.log('Virtual community buff and Tempo Shrine checks passed.');
+
+// Apply both presets through the same form and save path as the dropdown.
+const expectedStones = [
+    ['conservation', 'enhancing_speed'],
+    ['epiphany', 'enhancing_experience'],
+    ['enhancing_speed', 'enhancing_experience']
+].map(stone => stone.map(name => ({ hrid: '/talisman_modifiers/' + name, grade: 6 })));
+for (const { id, values } of presets) {
+    context.mooncakeSetVirtualProfileFormValues(values);
+    autoSave(values);
+    assert.equal(config.virtual.enhancing_level, id === 'bbc' ? 158 : 164);
+    assert.equal(config.virtual.glove_hrid, glove);
+    assert.equal(config.virtual.glove_level, 14);
+    assert.equal(config.virtual.belt_hrid, belt);
+    assert.equal(config.virtual.belt_level, 12);
+    assert.equal(config.virtual.guild_shrine_speed_level, 7);
+    assert.equal(context.mooncakeGetEffectiveGuildShrineSpeed(config.virtual).bonus, 3.5);
+    assert.deepEqual(JSON.parse(JSON.stringify(config.virtual.talismans)), expectedStones);
+    assert.equal(warning.textContent, '');
+    assert.match(summary.textContent, /3 槽.*29\.8944%.*20\.7831%.*节用 \+10\.3916%/);
+    config.virtual.talismans[0][0].grade = 1;
+    assert.equal(values.talismans[0][0].grade, 6, 'edits must not change the built-in profile');
+}
 
 const equipped = {
     enabled: true, glove_hrid: glove, glove_level: 18, belt_hrid: belt, belt_level: 13,

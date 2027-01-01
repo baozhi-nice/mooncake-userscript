@@ -170,11 +170,22 @@
         guild_shrine_speed_level: 'better-loot-tracker-guild-shrine-speed-level'
     });
 
-    function mooncakeCreateVirtualProfileValues(overrides = {}) {
+    function mooncakeCreateBuiltInProfileValues(overrides) {
+        const g6 = key => ({ hrid: '/talisman_modifiers/' + key, grade: 6 });
         return Object.freeze({
             ...DEFAULT_VIRTUAL_CONFIG,
             enabled: true,
             [MOONCAKE_VIRTUAL_PROFILE_COMMUNITY_BUFF_ENABLED_KEY]: true,
+            glove_hrid: '/items/explorers_gloves_refined',
+            glove_level: 14,
+            belt_hrid: '/items/orions_belt_refined',
+            belt_level: 12,
+            talismans: [
+                [g6('conservation'), g6('enhancing_speed')],
+                [g6('epiphany'), g6('enhancing_experience')],
+                [g6('enhancing_speed'), g6('enhancing_experience')]
+            ],
+            guild_shrine_speed_level: 7,
             ...overrides
         });
     }
@@ -185,61 +196,25 @@
         Object.freeze({
             id: 'bbc',
             label: 'BBC',
-            values: mooncakeCreateVirtualProfileValues({
-                enhancing_level: 154,
-                laboratory_level: 8,
-                enhancer_type: 'starry',
-                enhancer_level: 20,
+            values: mooncakeCreateBuiltInProfileValues({
+                enhancing_level: 158,
                 enhancers_top_level: 16,
                 enhancers_bottom_level: 16,
                 necklace_level: 16,
-                glove_level: 14,
-                chance_cape_type: 'refined',
                 chance_cape_level: 16,
-                drink_pouch_level: 20,
-                tea_type: 'ultra',
-                champion_achievement: true,
-                community_enhancing_speed_level: 'system'
+                drink_pouch_level: 20
             })
         }),
         Object.freeze({
             id: 'rank_1_purpenflurb',
             label: '榜一 Purpenflurb',
-            values: mooncakeCreateVirtualProfileValues({
-                enhancing_level: 162,
-                laboratory_level: 8,
-                enhancer_type: 'starry',
-                enhancer_level: 20,
+            values: mooncakeCreateBuiltInProfileValues({
+                enhancing_level: 164,
                 enhancers_top_level: 15,
                 enhancers_bottom_level: 15,
                 necklace_level: 14,
-                glove_level: 20,
-                chance_cape_type: 'refined',
                 chance_cape_level: 15,
-                drink_pouch_level: 15,
-                tea_type: 'ultra',
-                champion_achievement: true,
-                community_enhancing_speed_level: 'system'
-            })
-        }),
-        Object.freeze({
-            id: 'rank_3_dohnuts',
-            label: '榜三 dohnuts',
-            values: mooncakeCreateVirtualProfileValues({
-                enhancing_level: 161,
-                laboratory_level: 8,
-                enhancer_type: 'starry',
-                enhancer_level: 20,
-                enhancers_top_level: 16,
-                enhancers_bottom_level: 16,
-                necklace_level: 12,
-                glove_level: 12,
-                chance_cape_type: 'refined',
-                chance_cape_level: 12,
-                drink_pouch_level: 8,
-                tea_type: 'ultra',
-                champion_achievement: true,
-                community_enhancing_speed_level: 'system'
+                drink_pouch_level: 15
             })
         })
     ]);
@@ -14045,12 +14020,19 @@
     function mooncakeStoneDefinitions() {
         const definitions = (mooncakeGearDefinitions || getInitClientData())?.talismanModifierDetailMap;
         if (definitions) return definitions;
-        const speed = [0.02, 0.03, 0.04, 0.05, 0.06, 0.08];
-        return Object.fromEntries(['EnhancingSpeed', 'SkillingSpeed', 'Conservation'].map(key => [
+        const standard = [0.02, 0.03, 0.04, 0.05, 0.06, 0.08];
+        const half = standard.map(value => value / 2);
+        return Object.fromEntries([
+            ['EnhancingSpeed', 'speed', standard],
+            ['SkillingSpeed', 'speed', half],
+            ['Conservation', 'special', standard],
+            ['Epiphany', 'special', half],
+            ['EnhancingExperience', 'experience', standard]
+        ].map(([key, group, gradeValues]) => [
             '/talisman_modifiers/' + key.replace(/([a-z])([A-Z])/g, '$1_$2').toLowerCase(),
-            { keys: [key], gradeValues: key === 'SkillingSpeed' ? speed.map(x => x / 2) : speed,
+            { keys: [key], gradeValues,
                 talismanTypeHrid: '/talisman_types/skilling', targetHrid: '/talisman_modifier_targets/noncombat_stat',
-                groupHrid: key === 'Conservation' ? '/talisman_modifier_groups/special' : '/talisman_modifier_groups/speed' }
+                groupHrid: '/talisman_modifier_groups/' + group }
         ]));
     }
 

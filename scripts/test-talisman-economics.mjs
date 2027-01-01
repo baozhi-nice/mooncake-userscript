@@ -22,7 +22,7 @@ function block(start, end) {
     assert(a >= 0 && b > a);
     return version.source.slice(a, b);
 }
-vm.runInContext(block('    const DEFAULT_VIRTUAL_CONFIG =', '    const MOONCAKE_VIRTUAL_PROFILE_CONTROL_IDS') +
+vm.runInContext(block('    const DEFAULT_VIRTUAL_CONFIG =', '    function mooncakeCloneVirtualProfileValue(') +
     block('    const ENHANCE_DEFAULT_PARAMS =', '    function getBaseItemLevel('), c);
 load(c, ['mooncakeCloneVirtualProfileValue', 'mooncakeCloneVirtualProfileValues', 'mooncakeGetVirtualProfileCommunityBuffEnabled',
     'mooncakeGetEffectiveEnhancingCommunityBuffLevel', 'mooncakeNormalizeVirtualEnhancingCommunityBuffLevel',
@@ -82,6 +82,16 @@ near(live.conservation, 11.456);
 near(live.enhancer_bonus, 7.9884);
 assert.equal(live.champion_achievement, true);
 assert.equal(c.mooncakeActionGear(action).incomplete, false);
+for (const { values } of vm.runInContext('MOONCAKE_VIRTUAL_EQUIPMENT_PRESETS', c)) {
+    const params = c.mooncakeBuildVirtualEnhanceParams(values);
+    assert.equal(c.mooncakeVirtualGearStats(values).warning, '');
+    near(params.glove_bonus, 24.3324);
+    near(params.belt_power, 29.8944);
+    near(params.talisman_speed, 20.783104);
+    near(params.conservation, 10.391552);
+    near(params.guild_shrine_speed_bonus, 3.5);
+}
+assert.deepEqual({ ...c.getPlayerEnhanceParams() }, { ...live }, 'checking rivals must preserve active gear');
 const virtual = { enabled: true, enhancing_level: 152, laboratory_level: 8, enhancer_level: 19,
     necklace_level: 5, glove_hrid: glove, glove_level: 13, belt_hrid: belt, belt_level: 20,
     talismans: stones, enhancers_top_level: 10, enhancers_bottom_level: 10, tea_type: 'ultra',
